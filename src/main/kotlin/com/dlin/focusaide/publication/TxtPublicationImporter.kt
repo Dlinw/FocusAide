@@ -7,6 +7,7 @@ import com.dlin.focusaide.domain.SpineItem
 import com.dlin.focusaide.domain.SpineItemId
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStreamReader
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
@@ -14,6 +15,7 @@ import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
 
 data class TextEncodingCandidate(
     val encoding: String,
@@ -113,10 +115,16 @@ class TxtPublicationImporter(
         }
         val utf8Text = decodedCandidates.firstOrNull { it.encoding == "UTF-8" }?.text
         val gb18030Text = decodedCandidates.firstOrNull { it.encoding == "GB18030" }?.text
-        val ambiguousUtf8AndGb18030 = bomEncoding == null &&
-            utf8Text != null &&
-            gb18030Text != null &&
-            utf8Text != gb18030Text
+        val ambiguousUtf8AndGb18030 = bomEncoding == null && when {
+            previewSource.truncated && utf8Text != null && gb18030Text != null ->
+                hasFullFileUtf8AndGb18030Ambiguity(source, cancellationProbe)
+            else -> requiresEncodingConfirmation(
+                utf8Text,
+                gb18030Text,
+                String::isReadableTextCandidate,
+                String::equals,
+            )
+        }
         val readableUtf8 = utf8Text != null
         val detected = bomEncoding ?: when {
             readableUtf8 -> "UTF-8"
@@ -232,19 +240,81 @@ class TxtPublicationImporter(
     private fun decodeWithoutBom(bytes: ByteArray): String {
         val utf8 = decodeStrictOrNull(bytes, StandardCharsets.UTF_8)
         val gb18030 = decodeStrictOrNull(bytes, SUPPORTED_ENCODINGS.getValue("GB18030"))
-        if (
-            utf8 != null &&
-            gb18030 != null &&
-            utf8 != gb18030 &&
-            utf8.isReadableTextCandidate() &&
-            gb18030.isReadableTextCandidate()
-        ) {
+        if (requiresEncodingConfirmation(utf8, gb18030, String::isReadableTextCandidate, String::equals)) {
             throw PublicationImportException(
                 "text-encoding-confirmation-required",
                 "The text encoding must be confirmed before importing",
             )
         }
         return utf8 ?: gb18030 ?: throw CharacterCodingException()
+    }
+
+    private fun hasFullFileUtf8AndGb18030Ambiguity(
+        source: Path,
+        cancellationProbe: CancellationProbe,
+    ): Boolean {
+        val utf8 = inspectDecodedFile(source, StandardCharsets.UTF_8, cancellationProbe)
+        val gb18030 = inspectDecodedFile(source, SUPPORTED_ENCODINGS.getValue("GB18030"), cancellationProbe)
+        return requiresEncodingConfirmation(
+            utf8,
+            gb18030,
+            DecodedFileInspection::isReadable,
+            { first, second -> first.fingerprint == second.fingerprint },
+        )
+    }
+
+    private fun inspectDecodedFile(
+        source: Path,
+        charset: Charset,
+        cancellationProbe: CancellationProbe,
+    ): DecodedFileInspection? = try {
+        if (Files.size(source) > limits.maximumSourceBytes) {
+            throw PublicationImportException("source-too-large", "The publication exceeds the 200 MiB safety limit")
+        }
+        val decoder = charset.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        Files.newInputStream(source).use { input ->
+            InputStreamReader(input, decoder).use { reader ->
+                val digest = MessageDigest.getInstance("SHA-256")
+                val characters = CharArray(DEFAULT_BUFFER_SIZE)
+                val digestBytes = ByteArray(characters.size * 2)
+                var characterCount = 0L
+                var suspiciousCount = 0L
+                var containsNull = false
+                var containsNonWhitespace = false
+                while (true) {
+                    cancellationProbe.checkCanceled()
+                    val count = reader.read(characters)
+                    if (count < 0) break
+                    for (index in 0 until count) {
+                        val character = characters[index]
+                        characterCount += 1
+                        if (character == '\u0000') containsNull = true
+                        if (!character.isWhitespace()) containsNonWhitespace = true
+                        if (character.code < 0x20 && character != '\n' && character != '\t') {
+                            suspiciousCount += 1
+                        }
+                        digestBytes[index * 2] = (character.code ushr 8).toByte()
+                        digestBytes[index * 2 + 1] = character.code.toByte()
+                    }
+                    digest.update(digestBytes, 0, count * 2)
+                }
+                DecodedFileInspection(
+                    fingerprint = digest.digest().joinToString(separator = "") { "%02x".format(it) },
+                    characterCount = characterCount,
+                    suspiciousCount = suspiciousCount,
+                    containsNull = containsNull,
+                    containsNonWhitespace = containsNonWhitespace,
+                )
+            }
+        }
+    } catch (_: CharacterCodingException) {
+        null
+    } catch (error: PublicationImportException) {
+        throw error
+    } catch (error: IOException) {
+        throw PublicationImportException("source-unavailable", "The text publication could not be read", error)
     }
 
     private fun decodeStrictOrNull(bytes: ByteArray, charset: Charset): String? = try {
@@ -296,6 +366,31 @@ private data class DecodedTextCandidate(
     val encoding: String,
     val text: String,
 )
+
+private data class DecodedFileInspection(
+    val fingerprint: String,
+    val characterCount: Long,
+    val suspiciousCount: Long,
+    val containsNull: Boolean,
+    val containsNonWhitespace: Boolean,
+) {
+    fun isReadable(): Boolean =
+        containsNonWhitespace &&
+            !containsNull &&
+            suspiciousCount <= maxOf(2L, characterCount / 100)
+}
+
+private fun <T> requiresEncodingConfirmation(
+    utf8: T?,
+    gb18030: T?,
+    isReadable: (T) -> Boolean,
+    hasSameContent: (T, T) -> Boolean,
+): Boolean =
+    utf8 != null &&
+        gb18030 != null &&
+        isReadable(utf8) &&
+        isReadable(gb18030) &&
+        !hasSameContent(utf8, gb18030)
 
 private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
     size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }

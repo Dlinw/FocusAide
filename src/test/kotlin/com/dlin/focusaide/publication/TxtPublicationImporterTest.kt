@@ -113,6 +113,28 @@ class TxtPublicationImporterTest {
     }
 
     @Test
+    fun scansTheWholeFileForAmbiguityBeyondTheBoundedPreview() {
+        val source = temporaryFolder.newFile("late-ambiguity.txt").toPath()
+        val asciiPrefix = ByteArray(64 * 1024 + 4) { 'a'.code.toByte() }
+        Files.write(source, asciiPrefix + byteArrayOf(0xC2.toByte(), 0xA1.toByte()))
+        val importer = TxtPublicationImporter()
+
+        val preview = importer.preview(source)
+
+        assertTrue(preview.requiresConfirmation)
+        val error = assertThrows(PublicationImportException::class.java) {
+            importer.importPublication(source)
+        }
+        assertEquals("text-encoding-confirmation-required", error.code)
+        val imported = importer.importPublication(
+            source = source,
+            cancellationProbe = CancellationProbe.NONE,
+            textEncodingOverride = "GB18030",
+        )
+        assertTrue(imported.spine.single().plainText.endsWith("隆"))
+    }
+
+    @Test
     fun doesNotPromptWhenUtf8AndGb18030DecodeToTheSameAsciiText() {
         val source = temporaryFolder.newFile("ascii.txt").toPath()
         Files.writeString(source, "Plain ASCII notes.", StandardCharsets.US_ASCII)
