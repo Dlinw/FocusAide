@@ -1,0 +1,129 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-latest
+            gradle: ./gradlew
+          - name: Windows x86_64
+            os: windows-latest
+            gradle: .\gradlew.bat
+          - name: macOS ARM64
+            os: macos-14
+            gradle: ./gradlew
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Test and validate project configuration
+        run: ${{ matrix.gradle }} test verifyPluginProjectConfiguration
+
+  package:
+    name: Package and verify plugin
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build and run Plugin Verifier
+        run: ./gradlew buildPlugin verifyPlugin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: FocusAide-plugin
+          path: build/distributions/*.zip
+          if-no-files-found: error
+
+  packaged-sqlite-smoke:
+    name: Packaged SQLite (${{ matrix.name }})
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-latest
+            expected_os: linux
+            expected_arch: x86_64
+          - name: Windows x86_64
+            os: windows-latest
+            expected_os: windows
+            expected_arch: x86_64
+          - name: macOS ARM64
+            os: macos-14
+            expected_os: macos
+            expected_arch: aarch64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v7
+        with:
+          name: FocusAide-plugin
+          path: packaged-plugin
+      - name: Extract packaged SQLite JDBC
+        id: packaged
+        shell: pwsh
+        run: |
+          $pluginZips = @(Get-ChildItem -Path packaged-plugin -Recurse -File -Filter '*.zip')
+          if ($pluginZips.Count -ne 1) {
+            throw "Expected exactly one plugin ZIP, found $($pluginZips.Count)"
+          }
+
+          New-Item -ItemType Directory -Path packaged-plugin-unpacked | Out-Null
+          Expand-Archive -LiteralPath $pluginZips[0].FullName -DestinationPath packaged-plugin-unpacked
+
+          $jdbcJars = @(Get-ChildItem -Path packaged-plugin-unpacked -Recurse -File -Filter 'sqlite-jdbc-*.jar')
+          if ($jdbcJars.Count -ne 1) {
+            throw "Expected exactly one packaged sqlite-jdbc JAR, found $($jdbcJars.Count)"
+          }
+
+          $pluginJars = @(
+            Get-ChildItem -Path packaged-plugin-unpacked -Recurse -File -Filter 'FocusAide-*.jar' |
+              Where-Object { $_.Name -notlike '*-searchableOptions.jar' }
+          )
+          if ($pluginJars.Count -ne 1) {
+            throw "Expected exactly one FocusAide plugin JAR, found $($pluginJars.Count)"
+          }
+          $pluginEntries = @(jar --list --file $pluginJars[0].FullName)
+          if ($pluginEntries -notcontains 'META-INF/LICENSE') {
+            throw 'The packaged FocusAide plugin JAR does not contain META-INF/LICENSE'
+          }
+
+          $zipHash = (Get-FileHash -LiteralPath $pluginZips[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "Testing plugin ZIP $($pluginZips[0].Name) (sha256: $zipHash)"
+          "jdbc_jar=$($jdbcJars[0].FullName)" >> $env:GITHUB_OUTPUT
+      - name: Smoke-test packaged SQLite JDBC
+        shell: pwsh
+        env:
+          JDBC_JAR: ${{ steps.packaged.outputs.jdbc_jar }}
+          EXPECTED_OS: ${{ matrix.expected_os }}
+          EXPECTED_ARCH: ${{ matrix.expected_arch }}
+          RUNNER_OS: ${{ runner.os }}
+          RUNNER_ARCH: ${{ runner.arch }}
+        run: |
+          java --class-path $env:JDBC_JAR scripts/PackagedSqliteSmoke.java $env:JDBC_JAR $env:EXPECTED_OS $env:EXPECTED_ARCH $env:RUNNER_OS $env:RUNNER_ARCH

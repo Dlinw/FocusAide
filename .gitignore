@@ -1,0 +1,19 @@
+.gradle/
+.gradle-user-home/
+.local-gradle/
+.scratch/
+.kotlin/
+.idea/
+.intellijPlatform/
+build/
+out/
+*.iml
+
+# Local IDE sandboxes and diagnostics
+.sandbox/
+idea-sandbox/
+hs_err_pid*
+
+# Operating system files
+.DS_Store
+Thumbs.db

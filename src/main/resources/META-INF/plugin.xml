@@ -1,0 +1,70 @@
+<idea-plugin>
+    <id>com.dlin.focusaide</id>
+    <name>FocusAide</name>
+    <vendor url="https://github.com/Dlinw/FocusAide">Dlinw</vendor>
+
+    <description><![CDATA[
+        A local, low-disruption EPUB and text reader integrated with IntelliJ IDEA.
+    ]]></description>
+
+    <change-notes><![CDATA[
+        <ul>
+            <li>Initial release with managed EPUB 2/3 and TXT reading.</li>
+            <li>Five opt-in IDEA reading surfaces with local progress persistence.</li>
+            <li>Offline EPUB sanitization and a configurable local data directory.</li>
+        </ul>
+    ]]></change-notes>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.java</depends>
+    <resource-bundle>messages.FocusAideBundle</resource-bundle>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow
+            id="FocusAide"
+            anchor="right"
+            secondary="true"
+            icon="icons/focusAide.svg"
+            factoryClass="com.dlin.focusaide.platform.ui.toolwindow.FocusAideToolWindowFactory"/>
+
+        <statusBarWidgetFactory
+            id="FocusAide.Status"
+            implementation="com.dlin.focusaide.platform.ui.status.FocusAideStatusBarWidgetFactory"/>
+
+        <applicationConfigurable
+            id="com.dlin.focusaide.settings"
+            parentId="tools"
+            instance="com.dlin.focusaide.platform.settings.FocusAideConfigurable"
+            key="settings.displayName"
+            bundle="messages.FocusAideBundle"/>
+    </extensions>
+
+    <applicationListeners>
+        <listener
+            class="com.dlin.focusaide.platform.lifecycle.FocusAideActivationListener"
+            topic="com.intellij.openapi.application.ApplicationActivationListener"/>
+        <listener
+            class="com.dlin.focusaide.platform.lifecycle.FocusAideLifecycleListener"
+            topic="com.intellij.ide.AppLifecycleListener"/>
+    </applicationListeners>
+
+    <actions>
+        <action id="FocusAide.Toggle" class="com.dlin.focusaide.platform.actions.ToggleReaderAction" text="FocusAide: Show/Hide">
+            <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift R"/>
+        </action>
+        <action id="FocusAide.Previous" class="com.dlin.focusaide.platform.actions.PreviousFragmentAction" text="FocusAide: Previous Fragment">
+            <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift PAGE_UP"/>
+        </action>
+        <action id="FocusAide.Next" class="com.dlin.focusaide.platform.actions.NextFragmentAction" text="FocusAide: Next Fragment">
+            <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift PAGE_DOWN"/>
+        </action>
+        <action id="FocusAide.HideAll" class="com.dlin.focusaide.platform.actions.HideAllAction" text="FocusAide: Hide All">
+            <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift X"/>
+        </action>
+        <action id="FocusAide.ShowToolWindow" class="com.dlin.focusaide.platform.actions.ShowToolWindowAction" text="FocusAide: Show in Tool Window"/>
+        <action id="FocusAide.ShowDocumentation" class="com.dlin.focusaide.platform.actions.ShowDocumentationAction" text="FocusAide: Show as Documentation"/>
+        <action id="FocusAide.ShowCompletion" class="com.dlin.focusaide.platform.actions.ShowCompletionAction" text="FocusAide: Show as Completion"/>
+        <action id="FocusAide.ShowComment" class="com.dlin.focusaide.platform.actions.ShowCommentAction" text="FocusAide: Show as Comment"/>
+        <action id="FocusAide.ShowStatus" class="com.dlin.focusaide.platform.actions.ShowStatusAction" text="FocusAide: Show in Status Bar"/>
+    </actions>
+</idea-plugin>
