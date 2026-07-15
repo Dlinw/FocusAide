@@ -26,7 +26,9 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
 import java.awt.event.MouseWheelListener
+import java.util.EnumSet
 import javax.swing.JEditorPane
+import javax.swing.ScrollPaneConstants
 import javax.swing.SwingUtilities
 import javax.swing.event.ChangeListener
 import javax.swing.event.HyperlinkEvent
@@ -58,7 +60,7 @@ internal object ReadingPopups {
             .setCancelOnOtherWindowOpen(true)
             .setCancelOnWindowDeactivation(true)
             .createPopup()
-        installYieldListeners(context, popup)
+        installYieldListeners(context, popup, viewport::handleKeyPressed)
         ApplicationManager.getApplication().messageBus.connect(popup).subscribe(
             LafManagerListener.TOPIC,
             LafManagerListener {
@@ -77,17 +79,13 @@ internal object ReadingPopups {
         onClosed: () -> Unit,
     ): JBPopup? {
         val editor = context.editor ?: return null
-        val candidates = completionCandidates(presentation.slice.plainText)
-        val list = JBList(candidates).apply {
-            visibleRowCount = candidates.size.coerceIn(1, 8)
-            selectionMode = javax.swing.ListSelectionModel.SINGLE_SELECTION
-            selectedIndex = -1
-            border = JBUI.Borders.empty(2)
-            fixedCellHeight = JBUI.scale(24)
-            preferredSize = Dimension(JBUI.scale(500), preferredScrollableViewportSize.height)
+        val list = completionList(presentation.slice.plainText)
+        val scrollPane = JBScrollPane(list).apply {
+            horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+            preferredSize = Dimension(COMPLETION_POPUP_WIDTH, list.preferredScrollableViewportSize.height)
         }
         val popup = JBPopupFactory.getInstance()
-            .createComponentPopupBuilder(JBScrollPane(list), list)
+            .createComponentPopupBuilder(scrollPane, list)
             .setFocusable(false)
             .setRequestFocus(false)
             .setCancelKeyEnabled(true)
@@ -101,22 +99,61 @@ internal object ReadingPopups {
         return popup
     }
 
-    internal fun completionCandidates(text: String): List<String> {
+    internal fun completionList(text: String): JBList<String> {
+        val list = JBList<String>()
+        val metrics = list.getFontMetrics(list.font)
+        val candidates = completionCandidates(
+            text = text,
+            maximumWidth = COMPLETION_TEXT_WIDTH,
+            textWidth = metrics::stringWidth,
+        )
+        return list.apply {
+            setListData(candidates.toTypedArray())
+            visibleRowCount = candidates.size.coerceIn(1, 8)
+            selectionMode = javax.swing.ListSelectionModel.SINGLE_SELECTION
+            selectedIndex = -1
+            border = JBUI.Borders.empty(2)
+            fixedCellHeight = JBUI.scale(24)
+            fixedCellWidth = JBUI.scale(480)
+            setExpandableItemsEnabled(false)
+        }
+    }
+
+    internal fun completionCandidates(
+        text: String,
+        maximumWidth: Int,
+        textWidth: (String) -> Int,
+    ): List<String> {
+        require(maximumWidth > 0)
         val normalized = text.replace(Regex("\\s+"), " ").trim()
         if (normalized.isEmpty()) return listOf("")
-        val words = normalized.split(' ')
         val rows = mutableListOf<String>()
-        var current = StringBuilder()
-        words.forEach { word ->
-            if (current.isNotEmpty() && current.length + word.length + 1 > 78) {
-                rows += current.toString()
-                current = StringBuilder()
+        var lineStart = 0
+        while (lineStart < normalized.length) {
+            while (lineStart < normalized.length && normalized[lineStart].isWhitespace()) lineStart += 1
+            if (lineStart >= normalized.length) break
+
+            var index = lineStart
+            var fittingEnd = lineStart
+            var preferredBreak = lineStart
+            while (index < normalized.length) {
+                val codePoint = normalized.codePointAt(index)
+                val next = index + Character.charCount(codePoint)
+                val candidate = normalized.substring(lineStart, next).trimEnd()
+                val fits = textWidth(candidate) <= maximumWidth
+                if (!fits && fittingEnd > lineStart) break
+                fittingEnd = next
+                index = next
+                if (isPreferredCompletionBreak(codePoint)) preferredBreak = next
+                if (!fits) break
             }
-            if (current.isNotEmpty()) current.append(' ')
-            current.append(word)
+
+            val rowEnd = preferredBreak.takeIf { it > lineStart && fittingEnd < normalized.length }
+                ?: fittingEnd
+            rows += normalized.substring(lineStart, rowEnd).trim()
+            lineStart = rowEnd
         }
-        if (current.isNotEmpty()) rows += current.toString()
-        return rows.take(8)
+        return rows.ifEmpty { listOf("") }
     }
 
     private fun htmlPane(context: SurfaceContext, presentation: WindowPresentation): JEditorPane {
@@ -167,7 +204,11 @@ internal object ReadingPopups {
         })
     }
 
-    private fun installYieldListeners(context: SurfaceContext, popup: JBPopup) {
+    private fun installYieldListeners(
+        context: SurfaceContext,
+        popup: JBPopup,
+        handleKeyPressed: (KeyEvent) -> Boolean = { false },
+    ) {
         context.editor?.let { editor ->
             editor.document.addDocumentListener(
                 object : DocumentListener {
@@ -183,6 +224,10 @@ internal object ReadingPopups {
                 }
 
                 override fun keyPressed(event: KeyEvent) {
+                    if (handleKeyPressed(event)) {
+                        event.consume()
+                        return
+                    }
                     if (event.keyCode == KeyEvent.VK_ENTER) dismissAfterCurrentInput(popup)
                 }
             }
@@ -223,6 +268,30 @@ internal object ReadingPopups {
             )
         }
     }
+
+    private fun isPreferredCompletionBreak(codePoint: Int): Boolean {
+        if (Character.isWhitespace(codePoint)) return true
+        if (Character.UnicodeScript.of(codePoint) in COMPLETION_BREAK_SCRIPTS) return true
+        return Character.getType(codePoint) in COMPLETION_PUNCTUATION_TYPES
+    }
+
+    private val COMPLETION_BREAK_SCRIPTS = EnumSet.of(
+        Character.UnicodeScript.HAN,
+        Character.UnicodeScript.HANGUL,
+        Character.UnicodeScript.HIRAGANA,
+        Character.UnicodeScript.KATAKANA,
+    )
+    private val COMPLETION_PUNCTUATION_TYPES = setOf(
+        Character.CONNECTOR_PUNCTUATION.toInt(),
+        Character.DASH_PUNCTUATION.toInt(),
+        Character.START_PUNCTUATION.toInt(),
+        Character.END_PUNCTUATION.toInt(),
+        Character.INITIAL_QUOTE_PUNCTUATION.toInt(),
+        Character.FINAL_QUOTE_PUNCTUATION.toInt(),
+        Character.OTHER_PUNCTUATION.toInt(),
+    )
+    private val COMPLETION_POPUP_WIDTH = JBUI.scale(500)
+    private val COMPLETION_TEXT_WIDTH = JBUI.scale(440)
 }
 
 internal class DocumentationViewport(
@@ -261,6 +330,28 @@ internal class DocumentationViewport(
 
     fun restore() {
         restore(fraction)
+    }
+
+    fun handleKeyPressed(event: KeyEvent): Boolean {
+        if (event.isConsumed || event.modifiersEx and NAVIGATION_MODIFIERS != 0) return false
+        val direction = when (event.keyCode) {
+            KeyEvent.VK_UP, KeyEvent.VK_KP_UP, KeyEvent.VK_PAGE_UP -> -1
+            KeyEvent.VK_DOWN, KeyEvent.VK_KP_DOWN, KeyEvent.VK_PAGE_DOWN -> 1
+            else -> return false
+        }
+        val unit = scrollBar.getUnitIncrement(direction).coerceAtLeast(JBUI.scale(16))
+        val distance = when (event.keyCode) {
+            KeyEvent.VK_PAGE_UP, KeyEvent.VK_PAGE_DOWN -> (scrollBar.visibleAmount - unit).coerceAtLeast(unit)
+            else -> unit
+        }
+        val maximumValue = (scrollBar.maximum - scrollBar.visibleAmount).coerceAtLeast(scrollBar.minimum)
+        val target = (scrollBar.value + direction * distance).coerceIn(scrollBar.minimum, maximumValue)
+        if (target != scrollBar.value) {
+            beginUserScroll()
+            scrollBar.value = target
+            publishCurrentFraction()
+        }
+        return true
     }
 
     fun recompose(updateHtml: () -> Unit) {
@@ -326,6 +417,11 @@ internal class DocumentationViewport(
             }
             scrollBar.setViewportFraction(fraction)
         }
+    }
+
+    companion object {
+        private const val NAVIGATION_MODIFIERS =
+            KeyEvent.CTRL_DOWN_MASK or KeyEvent.ALT_DOWN_MASK or KeyEvent.META_DOWN_MASK or KeyEvent.SHIFT_DOWN_MASK
     }
 }
 
