@@ -123,17 +123,19 @@ private class FocusAideToolWindowView(
             LafManagerListener.TOPIC,
             LafManagerListener { lastPresentation?.let(::render) },
         )
-        var wasVisible = toolWindow.isVisible
+        val visibility = ToolWindowVisibilityTracker(
+            onShown = ::onToolWindowShown,
+            onHidden = ::onToolWindowHidden,
+        )
         project.messageBus.connect(this).subscribe(
             ToolWindowManagerListener.TOPIC,
             object : ToolWindowManagerListener {
                 override fun stateChanged(toolWindowManager: com.intellij.openapi.wm.ToolWindowManager) {
-                    val visible = toolWindow.isVisible
-                    if (wasVisible && !visible) onToolWindowHidden()
-                    wasVisible = visible
+                    visibility.update(toolWindow.isVisible)
                 }
             },
         )
+        visibility.update(toolWindow.isVisible)
         ApplicationManager.getApplication().executeOnPooledThread {
             if (disposed) return@executeOnPooledThread
             runCatching { application.state() }.getOrNull() ?: return@executeOnPooledThread
@@ -435,6 +437,11 @@ private class FocusAideToolWindowView(
         progress.text = ""
     }
 
+    private fun onToolWindowShown() {
+        if (disposed || project.isDisposed) return
+        coordinator.toolWindowShown(project)
+    }
+
     private fun flushProgressAsync() {
         val existing = ApplicationManager.getApplication()
             .getServiceIfCreated(ReadingApplicationService::class.java)
@@ -508,6 +515,26 @@ private data class TocNode(val entry: TocEntry) {
 
 private fun TocEntry.toTreeNode(): DefaultMutableTreeNode = DefaultMutableTreeNode(TocNode(this)).also { node ->
     children.forEach { node.add(it.toTreeNode()) }
+}
+
+internal class ToolWindowVisibilityTracker(
+    private val onShown: () -> Unit,
+    private val onHidden: () -> Unit,
+) {
+    private var initialized = false
+    private var visible = false
+
+    fun update(isVisible: Boolean) {
+        if (!initialized) {
+            initialized = true
+            visible = isVisible
+            if (isVisible) onShown()
+            return
+        }
+        if (visible == isVisible) return
+        visible = isVisible
+        if (isVisible) onShown() else onHidden()
+    }
 }
 
 private class PublicationTransferHandler(

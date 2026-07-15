@@ -362,6 +362,21 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
         }
     }
 
+    internal fun toolWindowShown(project: Project) {
+        if (disposed.get() || project.isDisposed) return
+        val windowId = windowId(project)
+        val presentation = activeState()?.presentations?.get(windowId)
+        val epoch = latestPresentationEpochs[windowId]
+        if (
+            presentation?.actualSurface == ReadingSurface.TOOL_WINDOW &&
+            epoch != null &&
+            visibilityBarrier.isCurrent(epoch)
+        ) {
+            return
+        }
+        showAsync(project, ReadingSurface.TOOL_WINDOW)
+    }
+
     fun registerStatusWidget(project: Project, widget: FocusAideStatusBarWidget) {
         if (disposed.get() || project.isDisposed) return
         val context = context(project)
