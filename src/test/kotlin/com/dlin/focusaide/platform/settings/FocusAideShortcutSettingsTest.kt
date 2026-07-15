@@ -12,6 +12,8 @@ class FocusAideShortcutSettingsTest : BasePlatformTestCase() {
             setOf(
                 "FocusAide.Toggle",
                 "FocusAide.CycleSurface",
+                "FocusAide.PreviousChapter",
+                "FocusAide.NextChapter",
                 "FocusAide.Previous",
                 "FocusAide.Next",
                 "FocusAide.HideAll",

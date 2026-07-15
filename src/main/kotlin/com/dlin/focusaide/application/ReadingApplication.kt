@@ -55,6 +55,11 @@ sealed interface ReadingIntent {
         val direction: NavigationDirection,
     ) : ReadingIntent
 
+    data class NavigateChapter(
+        val windowId: WindowId,
+        val direction: NavigationDirection,
+    ) : ReadingIntent
+
     data class Dismiss(val windowId: WindowId) : ReadingIntent
     data class JumpTo(
         val windowId: WindowId,
@@ -236,6 +241,7 @@ class ReadingApplication private constructor(
         is ReadingIntent.SelectBook -> selectBook(intent.bookId)
         is ReadingIntent.Show -> show(intent)
         is ReadingIntent.Navigate -> navigate(intent)
+        is ReadingIntent.NavigateChapter -> navigateChapter(intent)
         is ReadingIntent.JumpTo -> jumpTo(intent)
         is ReadingIntent.ToolWindowViewportChanged -> toolWindowViewportChanged(intent)
         is ReadingIntent.DocumentationViewportChanged -> documentationViewportChanged(intent)
@@ -333,6 +339,23 @@ class ReadingApplication private constructor(
             bookProgress = currentState.bookProgress + (session.bookId to document.progressAt(newLocator)),
         )
         return ReadingOutcome.Presented(refreshed.getValue(intent.windowId))
+    }
+
+    private fun navigateChapter(intent: ReadingIntent.NavigateChapter): ReadingOutcome {
+        val currentPresentation = currentState.presentations[intent.windowId]
+            ?: return ReadingOutcome.Rejected("not-visible", "Show the reader before navigating")
+        val session = currentState.session
+            ?: return ReadingOutcome.Rejected(ReadingOutcome.Rejected.NO_ACTIVE_BOOK, "Select a book before reading")
+        val document = library.document(session.bookId)
+            ?: return ReadingOutcome.Rejected("book-not-found", "The active book is unavailable")
+        val currentIndex = document.spineIndex(currentPresentation.slice.startInclusive.spineItemId)
+        if (currentIndex < 0) {
+            return ReadingOutcome.Rejected("chapter-not-found", "The current chapter is unavailable")
+        }
+        val targetIndex = currentIndex + if (intent.direction == NavigationDirection.PREVIOUS) -1 else 1
+        val target = document.spine.getOrNull(targetIndex)
+            ?: return ReadingOutcome.Rejected("boundary", "There is no chapter in that direction")
+        return jumpTo(ReadingIntent.JumpTo(intent.windowId, target.id))
     }
 
     private fun dismiss(windowId: WindowId): ReadingOutcome {
@@ -917,7 +940,8 @@ private fun BookDocument.previousStart(
     if (surface.supportsRichContent) {
         if (locator.normalizedCodePointOffset > 0) return ReadingLocator(locator.spineItemId, 0)
         val previous = spine.getOrNull(index - 1) ?: return null
-        return ReadingLocator(previous.id, 0)
+        val previousLength = previous.plainText.codePointCount(0, previous.plainText.length).toLong()
+        return ReadingLocator(previous.id, (previousLength - 1).coerceAtLeast(0))
     }
     if (locator.normalizedCodePointOffset == 0L) {
         val previous = spine.getOrNull(index - 1) ?: return null

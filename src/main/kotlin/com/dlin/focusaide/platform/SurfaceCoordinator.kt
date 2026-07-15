@@ -184,6 +184,16 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
         }
     }
 
+    fun navigateChapterAsync(project: Project, direction: NavigationDirection) {
+        cancelAllPendingViewports()
+        val context = context(project)
+        val epoch = visibilityBarrier.capture(context.windowId)
+        executeOperation {
+            if (!canRun(context, epoch)) return@executeOperation
+            guardedOutcome(context, epoch) { engine.navigateChapter(context, direction, epoch) }
+        }
+    }
+
     fun jumpTo(
         project: Project,
         spineItemId: SpineItemId,

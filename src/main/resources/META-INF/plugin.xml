@@ -56,25 +56,30 @@
     <actions>
         <group id="FocusAide.Actions" popup="true">
             <action id="FocusAide.Toggle" class="com.dlin.focusaide.platform.actions.ToggleReaderAction">
-                <keyboard-shortcut keymap="$default" first-keystroke="ctrl HOME"/>
-                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl HOME"/>
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl INSERT" replace-all="true"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl INSERT" replace-all="true"/>
             </action>
             <action id="FocusAide.CycleSurface" class="com.dlin.focusaide.platform.actions.CycleSurfaceAction">
-                <keyboard-shortcut keymap="$default" first-keystroke="ctrl END"/>
-                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl END"/>
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl DELETE" replace-all="true"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl DELETE" replace-all="true"/>
             </action>
-            <action id="FocusAide.Previous" class="com.dlin.focusaide.platform.actions.PreviousFragmentAction">
-                <keyboard-shortcut keymap="$default" first-keystroke="ctrl PAGE_UP"/>
-                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl PAGE_UP"/>
+            <action id="FocusAide.PreviousChapter" class="com.dlin.focusaide.platform.actions.PreviousChapterAction">
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl HOME" replace-all="true"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl HOME" replace-all="true"/>
             </action>
-            <action id="FocusAide.Next" class="com.dlin.focusaide.platform.actions.NextFragmentAction">
-                <keyboard-shortcut keymap="$default" first-keystroke="ctrl PAGE_DOWN"/>
-                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl PAGE_DOWN"/>
+            <action id="FocusAide.NextChapter" class="com.dlin.focusaide.platform.actions.NextChapterAction">
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl END" replace-all="true"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl END" replace-all="true"/>
             </action>
-            <action id="FocusAide.HideAll" class="com.dlin.focusaide.platform.actions.HideAllAction">
-                <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift X"/>
-                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl alt shift X"/>
+            <action id="FocusAide.Previous" class="com.dlin.focusaide.platform.actions.PreviousPageAction">
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl PAGE_UP" replace-all="true"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl PAGE_UP" replace-all="true"/>
             </action>
+            <action id="FocusAide.Next" class="com.dlin.focusaide.platform.actions.NextPageAction">
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl PAGE_DOWN" replace-all="true"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl PAGE_DOWN" replace-all="true"/>
+            </action>
+            <action id="FocusAide.HideAll" class="com.dlin.focusaide.platform.actions.HideAllAction"/>
             <action id="FocusAide.ShowToolWindow" class="com.dlin.focusaide.platform.actions.ShowToolWindowAction"/>
             <action id="FocusAide.ShowDocumentation" class="com.dlin.focusaide.platform.actions.ShowDocumentationAction"/>
             <action id="FocusAide.ShowCompletion" class="com.dlin.focusaide.platform.actions.ShowCompletionAction"/>

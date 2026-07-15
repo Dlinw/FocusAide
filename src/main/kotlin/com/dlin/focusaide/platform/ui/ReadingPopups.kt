@@ -1,7 +1,14 @@
 package com.dlin.focusaide.platform.ui
 
 import com.dlin.focusaide.application.WindowPresentation
+import com.dlin.focusaide.application.NavigationDirection
 import com.dlin.focusaide.platform.SurfaceContext
+import com.dlin.focusaide.platform.actions.CYCLE_SURFACE_ACTION_ID
+import com.dlin.focusaide.platform.actions.NEXT_CHAPTER_ACTION_ID
+import com.dlin.focusaide.platform.actions.NEXT_PAGE_ACTION_ID
+import com.dlin.focusaide.platform.actions.PREVIOUS_CHAPTER_ACTION_ID
+import com.dlin.focusaide.platform.actions.PREVIOUS_PAGE_ACTION_ID
+import com.dlin.focusaide.platform.actions.TOGGLE_READER_ACTION_ID
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.editor.event.DocumentEvent
@@ -14,12 +21,16 @@ import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.ui.popup.JBPopupListener
 import com.intellij.openapi.ui.popup.LightweightWindowEvent
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.util.Disposer
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import java.awt.Dimension
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
@@ -45,22 +56,39 @@ internal object ReadingPopups {
         val scrollPane = JBScrollPane(pane).apply {
             preferredSize = JBUI.size(560, 360)
             minimumSize = JBUI.size(320, 180)
+            horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
         }
+        scrollPane.viewport.addComponentListener(object : ComponentAdapter() {
+            override fun componentResized(event: ComponentEvent) {
+                pane.revalidate()
+                pane.repaint()
+            }
+        })
         val viewport = DocumentationViewport(
             scrollPane = scrollPane,
             initialFraction = presentation.slice.initialViewportFraction,
             onViewportChanged = onViewportChanged,
         )
+        val keyHandler = DocumentationPopupKeyHandler(
+            viewport = viewport,
+            invokeAction = { actionId, event -> invokeAction(context, actionId, event) },
+        )
         val popup = JBPopupFactory.getInstance()
             .createComponentPopupBuilder(scrollPane, pane)
+            .setProject(context.project)
+            .setResizable(true)
+            .setMovable(true)
+            .setMinSize(JBUI.size(320, 180))
+            .setDimensionServiceKey(context.project, DOCUMENTATION_DIMENSION_KEY, true)
             .setFocusable(false)
             .setRequestFocus(false)
+            .setKeyEventHandler(keyHandler::handle)
             .setCancelKeyEnabled(true)
             .setCancelOnClickOutside(true)
             .setCancelOnOtherWindowOpen(true)
             .setCancelOnWindowDeactivation(true)
             .createPopup()
-        installYieldListeners(context, popup, viewport::handleKeyPressed)
+        installYieldListeners(context, popup)
         ApplicationManager.getApplication().messageBus.connect(popup).subscribe(
             LafManagerListener.TOPIC,
             LafManagerListener {
@@ -157,7 +185,7 @@ internal object ReadingPopups {
     }
 
     private fun htmlPane(context: SurfaceContext, presentation: WindowPresentation): JEditorPane {
-        return JEditorPane("text/html", "").apply {
+        return DocumentationHtmlPane().apply {
             isEditable = false
             isOpaque = true
             this.background = UIUtil.getPanelBackground()
@@ -194,6 +222,7 @@ internal object ReadingPopups {
             body { background: $cssBackground; color: $cssForeground; font-family: sans-serif; padding: 8px; }
             a { color: $cssForeground; } pre, code { font-family: monospace; }
             img { max-width: 100%; height: auto; }
+            p, li, pre, code { overflow-wrap: anywhere; word-wrap: break-word; }
             """.trimIndent(),
         )
     }
@@ -207,7 +236,6 @@ internal object ReadingPopups {
     private fun installYieldListeners(
         context: SurfaceContext,
         popup: JBPopup,
-        handleKeyPressed: (KeyEvent) -> Boolean = { false },
     ) {
         context.editor?.let { editor ->
             editor.document.addDocumentListener(
@@ -224,10 +252,6 @@ internal object ReadingPopups {
                 }
 
                 override fun keyPressed(event: KeyEvent) {
-                    if (handleKeyPressed(event)) {
-                        event.consume()
-                        return
-                    }
                     if (event.keyCode == KeyEvent.VK_ENTER) dismissAfterCurrentInput(popup)
                 }
             }
@@ -292,6 +316,54 @@ internal object ReadingPopups {
     )
     private val COMPLETION_POPUP_WIDTH = JBUI.scale(500)
     private val COMPLETION_TEXT_WIDTH = JBUI.scale(440)
+    private const val DOCUMENTATION_DIMENSION_KEY = "FocusAide.DocumentationPopup"
+
+    private fun invokeAction(context: SurfaceContext, actionId: String, event: KeyEvent): Boolean {
+        val actionManager = ActionManager.getInstance()
+        val action = actionManager.getAction(actionId) ?: return false
+        actionManager.tryToExecute(
+            action,
+            event,
+            context.editor?.contentComponent,
+            "FocusAide.DocumentationPopup",
+            true,
+        )
+        return true
+    }
+}
+
+private class DocumentationHtmlPane : JEditorPane("text/html", "") {
+    override fun getScrollableTracksViewportWidth(): Boolean = true
+
+    override fun getScrollableTracksViewportHeight(): Boolean = false
+}
+
+internal class DocumentationPopupKeyHandler(
+    private val viewport: DocumentationViewport,
+    private val isEventForAction: (KeyEvent, String) -> Boolean = KeymapUtil::isEventForAction,
+    private val invokeAction: (String, KeyEvent) -> Boolean,
+) {
+    fun handle(event: KeyEvent): Boolean {
+        if (event.id != KeyEvent.KEY_PRESSED || event.isConsumed) return false
+        return when {
+            isEventForAction(event, PREVIOUS_PAGE_ACTION_ID) ->
+                viewport.scrollPage(NavigationDirection.PREVIOUS) || invokeAction(PREVIOUS_PAGE_ACTION_ID, event)
+            isEventForAction(event, NEXT_PAGE_ACTION_ID) ->
+                viewport.scrollPage(NavigationDirection.NEXT) || invokeAction(NEXT_PAGE_ACTION_ID, event)
+            else -> DOCUMENTATION_FORWARD_ACTION_IDS.firstOrNull { isEventForAction(event, it) }
+                ?.let { invokeAction(it, event) }
+                ?: false
+        }
+    }
+
+    private companion object {
+        val DOCUMENTATION_FORWARD_ACTION_IDS = listOf(
+            TOGGLE_READER_ACTION_ID,
+            CYCLE_SURFACE_ACTION_ID,
+            PREVIOUS_CHAPTER_ACTION_ID,
+            NEXT_CHAPTER_ACTION_ID,
+        )
+    }
 }
 
 internal class DocumentationViewport(
@@ -332,25 +404,17 @@ internal class DocumentationViewport(
         restore(fraction)
     }
 
-    fun handleKeyPressed(event: KeyEvent): Boolean {
-        if (event.isConsumed || event.modifiersEx and NAVIGATION_MODIFIERS != 0) return false
-        val direction = when (event.keyCode) {
-            KeyEvent.VK_UP, KeyEvent.VK_KP_UP, KeyEvent.VK_PAGE_UP -> -1
-            KeyEvent.VK_DOWN, KeyEvent.VK_KP_DOWN, KeyEvent.VK_PAGE_DOWN -> 1
-            else -> return false
-        }
-        val unit = scrollBar.getUnitIncrement(direction).coerceAtLeast(JBUI.scale(16))
-        val distance = when (event.keyCode) {
-            KeyEvent.VK_PAGE_UP, KeyEvent.VK_PAGE_DOWN -> (scrollBar.visibleAmount - unit).coerceAtLeast(unit)
-            else -> unit
-        }
+    fun scrollPage(direction: NavigationDirection): Boolean {
+        if (closed) return false
+        val sign = if (direction == NavigationDirection.PREVIOUS) -1 else 1
+        val unit = scrollBar.getUnitIncrement(sign).coerceAtLeast(JBUI.scale(16))
+        val distance = (scrollBar.visibleAmount - unit).coerceAtLeast(unit)
         val maximumValue = (scrollBar.maximum - scrollBar.visibleAmount).coerceAtLeast(scrollBar.minimum)
-        val target = (scrollBar.value + direction * distance).coerceIn(scrollBar.minimum, maximumValue)
-        if (target != scrollBar.value) {
-            beginUserScroll()
-            scrollBar.value = target
-            publishCurrentFraction()
-        }
+        val target = (scrollBar.value + sign * distance).coerceIn(scrollBar.minimum, maximumValue)
+        if (target == scrollBar.value) return false
+        beginUserScroll()
+        scrollBar.value = target
+        publishCurrentFraction()
         return true
     }
 
@@ -419,10 +483,6 @@ internal class DocumentationViewport(
         }
     }
 
-    companion object {
-        private const val NAVIGATION_MODIFIERS =
-            KeyEvent.CTRL_DOWN_MASK or KeyEvent.ALT_DOWN_MASK or KeyEvent.META_DOWN_MASK or KeyEvent.SHIFT_DOWN_MASK
-    }
 }
 
 private fun javax.swing.JScrollBar.viewportFraction(fallback: Double): Double {

@@ -2,14 +2,19 @@ package com.dlin.focusaide.platform.ui
 
 import com.dlin.focusaide.application.WindowId
 import com.dlin.focusaide.application.WindowPresentation
+import com.dlin.focusaide.application.NavigationDirection
 import com.dlin.focusaide.domain.ReadingLocator
 import com.dlin.focusaide.domain.ReadingSlice
 import com.dlin.focusaide.domain.ReadingSurface
 import com.dlin.focusaide.domain.SanitizedHtml
 import com.dlin.focusaide.domain.SpineItemId
+import com.dlin.focusaide.platform.SurfaceContext
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
+import java.awt.Component
+import java.awt.Container
+import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
@@ -21,6 +26,58 @@ import javax.swing.text.html.HTMLEditorKit
 import javax.swing.text.html.ImageView
 
 class ReadingPopupsTest : BasePlatformTestCase() {
+    fun testDocumentationPopupRoutesPageShortcutsAndTracksTheViewportWidth() {
+        myFixture.configureByText("Reader.java", "class Reader {}")
+        val reported = mutableListOf<Double>()
+        val popup = requireNotNull(
+            ReadingPopups.showDocumentation(
+                context = SurfaceContext(project, myFixture.editor),
+                presentation = documentationPresentation(
+                    (1..100).joinToString("") { "<p>Readable paragraph $it</p>" },
+                ),
+                onViewportChanged = reported::add,
+                onClosed = {},
+            ),
+        )
+
+        try {
+            val scrollPane = requireNotNull(popup.content.descendants().filterIsInstance<JBScrollPane>().firstOrNull())
+            val pane = requireNotNull(popup.content.descendants().filterIsInstance<JEditorPane>().firstOrNull())
+            scrollPane.verticalScrollBar.model = DefaultBoundedRangeModel(0, 100, 0, 1_000)
+            val pageDown = KeyEvent(
+                myFixture.editor.contentComponent,
+                KeyEvent.KEY_PRESSED,
+                0L,
+                InputEvent.CTRL_DOWN_MASK,
+                KeyEvent.VK_PAGE_DOWN,
+                KeyEvent.CHAR_UNDEFINED,
+            )
+            val barePageDown = KeyEvent(
+                myFixture.editor.contentComponent,
+                KeyEvent.KEY_PRESSED,
+                0L,
+                0,
+                KeyEvent.VK_PAGE_DOWN,
+                KeyEvent.CHAR_UNDEFINED,
+            )
+
+            assertTrue(
+                "The popup did not route its configured next-page shortcut",
+                popup.dispatchKeyEvent(pageDown),
+            )
+            assertTrue("Ctrl+PageDown did not move the Documentation viewport", scrollPane.verticalScrollBar.value > 0)
+            assertFalse("Documentation must not intercept bare PageDown", popup.dispatchKeyEvent(barePageDown))
+            assertTrue("Documentation HTML does not reflow to the resized viewport", pane.scrollableTracksViewportWidth)
+            assertEquals(
+                "Resizable Documentation must not retain a horizontal text viewport",
+                javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER,
+                scrollPane.horizontalScrollBarPolicy,
+            )
+        } finally {
+            popup.cancel()
+        }
+    }
+
     fun testCompletionRowsFitThePopupAndDoNotUseHoverExpansion() {
         val paragraph = "当人们学习设计技术时，各种可能性会令他们兴奋不已，然而真实项目的错综复杂又会让这些内容难以完整显示。"
         val text = paragraph.repeat(8) +
@@ -95,7 +152,7 @@ class ReadingPopupsTest : BasePlatformTestCase() {
         assertNull("Restoring the saved position must not masquerade as user scrolling", viewport.close())
     }
 
-    fun testDocumentationViewportScrollsWithDirectionKeys() {
+    fun testDocumentationViewportScrollsByOneVisiblePage() {
         val scrollPane = JBScrollPane()
         scrollPane.verticalScrollBar.model = DefaultBoundedRangeModel(0, 100, 0, 1_000)
         val reported = mutableListOf<Double>()
@@ -106,17 +163,11 @@ class ReadingPopupsTest : BasePlatformTestCase() {
             schedule = { it() },
         )
         viewport.restore()
-        val down = KeyEvent(
-            scrollPane,
-            KeyEvent.KEY_PRESSED,
-            0L,
-            0,
-            KeyEvent.VK_DOWN,
-            KeyEvent.CHAR_UNDEFINED,
+        assertTrue(
+            "The Documentation viewport could not scroll to its next page",
+            viewport.scrollPage(NavigationDirection.NEXT),
         )
-
-        assertTrue("The Documentation popup did not handle the Down key", viewport.handleKeyPressed(down))
-        assertTrue("The Down key did not scroll the Documentation popup", scrollPane.verticalScrollBar.value > 0)
+        assertEquals(84, scrollPane.verticalScrollBar.value)
         assertTrue("Keyboard scrolling did not report progress", reported.single() > 0.0)
         viewport.close()
     }
@@ -184,8 +235,15 @@ class ReadingPopupsTest : BasePlatformTestCase() {
     }
 
     private fun renderDocumentation(richHtml: String): JEditorPane {
+        val presentation = documentationPresentation(richHtml)
+        return JEditorPane("text/html", "").also { pane ->
+            ReadingPopups.applyDocumentationHtml(pane, presentation)
+        }
+    }
+
+    private fun documentationPresentation(richHtml: String): WindowPresentation {
         val locator = ReadingLocator(SpineItemId("chapter"), 0)
-        val presentation = WindowPresentation(
+        return WindowPresentation(
             windowId = WindowId("documentation-test"),
             requestedSurface = ReadingSurface.DOCUMENTATION_POPUP,
             actualSurface = ReadingSurface.DOCUMENTATION_POPUP,
@@ -198,9 +256,13 @@ class ReadingPopupsTest : BasePlatformTestCase() {
                 wholeBookProgress = 0.0,
             ),
         )
-        return JEditorPane("text/html", "").also { pane ->
-            ReadingPopups.applyDocumentationHtml(pane, presentation)
-        }
+    }
+}
+
+private fun Component.descendants(): Sequence<Component> = sequence {
+    yield(this@descendants)
+    if (this@descendants is Container) {
+        components.forEach { child -> yieldAll(child.descendants()) }
     }
 }
 

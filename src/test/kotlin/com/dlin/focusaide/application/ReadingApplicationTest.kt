@@ -27,6 +27,49 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class ReadingApplicationTest {
+    @Test
+    fun chapterNavigationIsIndependentFromRichPageNavigation() {
+        val dataDirectory = temporaryFolder.newFolder("chapter-navigation-library").toPath()
+        val epub = createMinimalEpub(temporaryFolder.newFile("chapter-navigation.epub").toPath())
+        val windowId = WindowId("chapter-navigation-window")
+
+        ReadingApplication.open(dataDirectory).use { application ->
+            val imported = (
+                application.handle(ReadingIntent.ImportBooks(listOf(epub))) as ReadingOutcome.ImportCompleted
+                ).results.single() as ImportResult.Imported
+            application.handle(ReadingIntent.SelectBook(imported.book.id))
+            application.handle(
+                ReadingIntent.Show(
+                    windowId,
+                    ReadingSurface.DOCUMENTATION_POPUP,
+                    SurfaceCapabilities(editorAvailable = true, richRenderingAvailable = true),
+                ),
+            )
+
+            val nextChapter = application.handle(
+                ReadingIntent.NavigateChapter(windowId, NavigationDirection.NEXT),
+            ) as ReadingOutcome.Presented
+            assertEquals(SpineItemId("chapter-2"), nextChapter.presentation.slice.startInclusive.spineItemId)
+            assertEquals(0L, application.state().session?.locator?.normalizedCodePointOffset)
+
+            val previousPageAcrossBoundary = application.handle(
+                ReadingIntent.Navigate(windowId, NavigationDirection.PREVIOUS),
+            ) as ReadingOutcome.Presented
+            assertEquals(
+                SpineItemId("chapter-1"),
+                previousPageAcrossBoundary.presentation.slice.startInclusive.spineItemId,
+            )
+            assertTrue(previousPageAcrossBoundary.presentation.slice.initialViewportFraction > 0.9)
+
+            application.handle(ReadingIntent.NavigateChapter(windowId, NavigationDirection.NEXT))
+            val previousChapter = application.handle(
+                ReadingIntent.NavigateChapter(windowId, NavigationDirection.PREVIOUS),
+            ) as ReadingOutcome.Presented
+            assertEquals(SpineItemId("chapter-1"), previousChapter.presentation.slice.startInclusive.spineItemId)
+            assertEquals(0L, application.state().session?.locator?.normalizedCodePointOffset)
+        }
+    }
+
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 

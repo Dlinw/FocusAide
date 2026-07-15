@@ -11,6 +11,13 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 
+internal const val TOGGLE_READER_ACTION_ID = "FocusAide.Toggle"
+internal const val CYCLE_SURFACE_ACTION_ID = "FocusAide.CycleSurface"
+internal const val PREVIOUS_CHAPTER_ACTION_ID = "FocusAide.PreviousChapter"
+internal const val NEXT_CHAPTER_ACTION_ID = "FocusAide.NextChapter"
+internal const val PREVIOUS_PAGE_ACTION_ID = "FocusAide.Previous"
+internal const val NEXT_PAGE_ACTION_ID = "FocusAide.Next"
+
 abstract class FocusAideProjectAction : DumbAwareAction() {
     final override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
@@ -49,13 +56,25 @@ class CycleSurfaceAction : FocusAideProjectAction() {
 private fun ReadingSurface.nextSurface(): ReadingSurface =
     ReadingSurface.entries[(ordinal + 1) % ReadingSurface.entries.size]
 
-class PreviousFragmentAction : FocusAideProjectAction() {
+class PreviousChapterAction : FocusAideProjectAction() {
+    override fun actionPerformed(event: AnActionEvent) {
+        event.project?.let { service<SurfaceCoordinator>().navigateChapterAsync(it, NavigationDirection.PREVIOUS) }
+    }
+}
+
+class NextChapterAction : FocusAideProjectAction() {
+    override fun actionPerformed(event: AnActionEvent) {
+        event.project?.let { service<SurfaceCoordinator>().navigateChapterAsync(it, NavigationDirection.NEXT) }
+    }
+}
+
+class PreviousPageAction : FocusAideProjectAction() {
     override fun actionPerformed(event: AnActionEvent) {
         event.project?.let { service<SurfaceCoordinator>().navigateAsync(it, NavigationDirection.PREVIOUS) }
     }
 }
 
-class NextFragmentAction : FocusAideProjectAction() {
+class NextPageAction : FocusAideProjectAction() {
     override fun actionPerformed(event: AnActionEvent) {
         event.project?.let { service<SurfaceCoordinator>().navigateAsync(it, NavigationDirection.NEXT) }
     }

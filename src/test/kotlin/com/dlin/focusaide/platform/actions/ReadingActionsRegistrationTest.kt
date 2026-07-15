@@ -25,13 +25,24 @@ class ReadingActionsRegistrationTest : BasePlatformTestCase() {
         assertNotNull("FocusAide actions must be discoverable as one Keymap group", group)
         assertNotNull(actionManager.getAction(TOGGLE_ACTION_ID))
         assertNotNull(actionManager.getAction(CYCLE_SURFACE_ACTION_ID))
+        assertNotNull(actionManager.getAction(PREVIOUS_CHAPTER_ACTION_ID))
+        assertNotNull(actionManager.getAction(NEXT_CHAPTER_ACTION_ID))
         assertTrue(
             group!!.getChildren(actionManager).mapNotNull(actionManager::getId).containsAll(
-                listOf(TOGGLE_ACTION_ID, CYCLE_SURFACE_ACTION_ID),
+                listOf(
+                    TOGGLE_ACTION_ID,
+                    CYCLE_SURFACE_ACTION_ID,
+                    PREVIOUS_CHAPTER_ACTION_ID,
+                    NEXT_CHAPTER_ACTION_ID,
+                    PREVIOUS_ACTION_ID,
+                    NEXT_ACTION_ID,
+                ),
             ),
         )
-        assertEffectiveShortcut(TOGGLE_ACTION_ID, KeyEvent.VK_HOME)
-        assertEffectiveShortcut(CYCLE_SURFACE_ACTION_ID, KeyEvent.VK_END)
+        assertEffectiveShortcut(TOGGLE_ACTION_ID, KeyEvent.VK_INSERT)
+        assertEffectiveShortcut(CYCLE_SURFACE_ACTION_ID, KeyEvent.VK_DELETE)
+        assertEffectiveShortcut(PREVIOUS_CHAPTER_ACTION_ID, KeyEvent.VK_HOME)
+        assertEffectiveShortcut(NEXT_CHAPTER_ACTION_ID, KeyEvent.VK_END)
         assertEffectiveShortcut(PREVIOUS_ACTION_ID, KeyEvent.VK_PAGE_UP)
         assertEffectiveShortcut(NEXT_ACTION_ID, KeyEvent.VK_PAGE_DOWN)
     }
@@ -113,6 +124,8 @@ class ReadingActionsRegistrationTest : BasePlatformTestCase() {
         const val ACTION_GROUP_ID = "FocusAide.Actions"
         const val TOGGLE_ACTION_ID = "FocusAide.Toggle"
         const val CYCLE_SURFACE_ACTION_ID = "FocusAide.CycleSurface"
+        const val PREVIOUS_CHAPTER_ACTION_ID = "FocusAide.PreviousChapter"
+        const val NEXT_CHAPTER_ACTION_ID = "FocusAide.NextChapter"
         const val PREVIOUS_ACTION_ID = "FocusAide.Previous"
         const val NEXT_ACTION_ID = "FocusAide.Next"
     }
