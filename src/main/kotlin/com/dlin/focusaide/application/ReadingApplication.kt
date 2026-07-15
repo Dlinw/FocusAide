@@ -74,6 +74,10 @@ sealed interface ReadingIntent {
         val windowId: WindowId,
         val locator: ReadingLocator,
     ) : ReadingIntent
+    data class DocumentationViewportChanged(
+        val windowId: WindowId,
+        val locator: ReadingLocator,
+    ) : ReadingIntent
     data class LimitVisibleSlice(
         val windowId: WindowId,
         val visibleCodePoints: Int,
@@ -234,6 +238,7 @@ class ReadingApplication private constructor(
         is ReadingIntent.Navigate -> navigate(intent)
         is ReadingIntent.JumpTo -> jumpTo(intent)
         is ReadingIntent.ToolWindowViewportChanged -> toolWindowViewportChanged(intent)
+        is ReadingIntent.DocumentationViewportChanged -> documentationViewportChanged(intent)
         is ReadingIntent.LimitVisibleSlice -> limitVisibleSlice(intent)
         ReadingIntent.FlushProgress -> flushProgress()
         ReadingIntent.RefreshLibrary -> refreshLibrary()
@@ -495,28 +500,61 @@ class ReadingApplication private constructor(
 
     private fun toolWindowViewportChanged(
         intent: ReadingIntent.ToolWindowViewportChanged,
+    ): ReadingOutcome = viewportChanged(
+        windowId = intent.windowId,
+        requestedLocator = intent.locator,
+        expectedSurface = ReadingSurface.TOOL_WINDOW,
+        saveImmediately = false,
+    )
+
+    private fun documentationViewportChanged(
+        intent: ReadingIntent.DocumentationViewportChanged,
+    ): ReadingOutcome = viewportChanged(
+        windowId = intent.windowId,
+        requestedLocator = intent.locator,
+        expectedSurface = ReadingSurface.DOCUMENTATION_POPUP,
+        saveImmediately = true,
+    )
+
+    private fun viewportChanged(
+        windowId: WindowId,
+        requestedLocator: ReadingLocator,
+        expectedSurface: ReadingSurface,
+        saveImmediately: Boolean,
     ): ReadingOutcome {
-        val presentation = currentState.presentations[intent.windowId]
+        val presentation = currentState.presentations[windowId]
             ?: return ReadingOutcome.Rejected("not-visible", "Show the reader before updating its viewport")
-        if (presentation.actualSurface != ReadingSurface.TOOL_WINDOW) {
-            return ReadingOutcome.Rejected("wrong-surface", "Only the Tool Window reports viewport progress")
+        if (presentation.actualSurface != expectedSurface) {
+            val surfaceName = when (expectedSurface) {
+                ReadingSurface.TOOL_WINDOW -> "Tool Window"
+                ReadingSurface.DOCUMENTATION_POPUP -> "Documentation popup"
+                else -> expectedSurface.name
+            }
+            return ReadingOutcome.Rejected("wrong-surface", "Only the $surfaceName reports viewport progress")
         }
         val session = currentState.session
             ?: return ReadingOutcome.Rejected(ReadingOutcome.Rejected.NO_ACTIVE_BOOK, "Select a book before reading")
         val document = library.document(session.bookId)
             ?: return ReadingOutcome.Rejected("book-not-found", "The active book is unavailable")
-        val locator = document.normalize(intent.locator)
+        val locator = document.normalize(requestedLocator)
             ?: return ReadingOutcome.Rejected("end-of-book", "The viewport is outside the readable content")
-        val refreshed = currentState.presentations.mapValues { (_, existing) ->
-            val slice = document.sliceFrom(locator, existing.actualSurface) ?: existing.slice
-            existing.copy(slice = slice)
+        val refreshed = currentState.presentations.mapValues { (existingWindowId, existing) ->
+            if (existingWindowId == windowId) {
+                existing
+            } else {
+                val slice = document.sliceFrom(locator, existing.actualSurface) ?: existing.slice
+                existing.copy(slice = slice)
+            }
+        }
+        if (saveImmediately) {
+            library.saveProgress(session.bookId, locator)
         }
         currentState = currentState.copy(
             session = session.copy(locator = locator),
             presentations = refreshed,
             bookProgress = currentState.bookProgress + (session.bookId to document.progressAt(locator)),
         )
-        progressPending = true
+        progressPending = !saveImmediately
         return ReadingOutcome.StateChanged(currentState)
     }
 

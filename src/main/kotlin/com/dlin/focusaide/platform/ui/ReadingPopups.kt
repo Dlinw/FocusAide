@@ -22,14 +22,21 @@ import com.intellij.util.ui.UIUtil
 import java.awt.Dimension
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import java.awt.event.MouseWheelEvent
+import java.awt.event.MouseWheelListener
 import javax.swing.JEditorPane
+import javax.swing.SwingUtilities
+import javax.swing.event.ChangeListener
 import javax.swing.event.HyperlinkEvent
 
 internal object ReadingPopups {
     fun showDocumentation(
         context: SurfaceContext,
         presentation: WindowPresentation,
-        onClosed: () -> Unit,
+        onViewportChanged: (Double) -> Unit,
+        onClosed: (Double?) -> Unit,
     ): JBPopup? {
         val editor = context.editor ?: return null
         val pane = htmlPane(context, presentation)
@@ -37,6 +44,11 @@ internal object ReadingPopups {
             preferredSize = JBUI.size(560, 360)
             minimumSize = JBUI.size(320, 180)
         }
+        val viewport = DocumentationViewport(
+            scrollPane = scrollPane,
+            initialFraction = presentation.slice.initialViewportFraction,
+            onViewportChanged = onViewportChanged,
+        )
         val popup = JBPopupFactory.getInstance()
             .createComponentPopupBuilder(scrollPane, pane)
             .setFocusable(false)
@@ -49,10 +61,13 @@ internal object ReadingPopups {
         installYieldListeners(context, popup)
         ApplicationManager.getApplication().messageBus.connect(popup).subscribe(
             LafManagerListener.TOPIC,
-            LafManagerListener { applyDocumentationHtml(pane, presentation) },
+            LafManagerListener {
+                viewport.recompose { applyDocumentationHtml(pane, presentation) }
+            },
         )
-        popup.notifyWhenClosed(onClosed)
+        popup.notifyWhenClosed { onClosed(viewport.close()) }
         popup.showInBestPositionFor(editor)
+        viewport.restore()
         return popup
     }
 
@@ -129,23 +144,21 @@ internal object ReadingPopups {
         }
     }
 
-    private fun applyDocumentationHtml(pane: JEditorPane, presentation: WindowPresentation) {
+    internal fun applyDocumentationHtml(pane: JEditorPane, presentation: WindowPresentation) {
         val html = presentation.slice.richHtml?.value
             ?: "<p>${escapeHtml(presentation.slice.plainText)}</p>"
         val cssBackground = UIUtil.getPanelBackground().toCssHex()
         val cssForeground = UIUtil.getLabelForeground().toCssHex()
         pane.background = UIUtil.getPanelBackground()
-        pane.text = """
-            <html><head><style>
+        pane.installSanitizedDataImageEditorKit()
+        pane.text = ReaderHtmlComposer.compose(
+            contentHtml = html,
+            themeCss = """
             body { background: $cssBackground; color: $cssForeground; font-family: sans-serif; padding: 8px; }
             a { color: $cssForeground; } pre, code { font-family: monospace; }
             img { max-width: 100%; height: auto; }
-            </style></head><body>$html</body></html>
-        """.trimIndent()
-        val maximum = pane.document.length.coerceAtLeast(0)
-        pane.caretPosition = (maximum * presentation.slice.initialViewportFraction.coerceIn(0.0, 1.0))
-            .toInt()
-            .coerceIn(0, maximum)
+            """.trimIndent(),
+        )
     }
 
     private fun JBPopup.notifyWhenClosed(callback: () -> Unit) {
@@ -211,3 +224,121 @@ internal object ReadingPopups {
         }
     }
 }
+
+internal class DocumentationViewport(
+    private val scrollPane: JBScrollPane,
+    initialFraction: Double,
+    private val onViewportChanged: (Double) -> Unit,
+    private val schedule: (() -> Unit) -> Unit = { task -> SwingUtilities.invokeLater { task() } },
+) {
+    private val scrollBar = scrollPane.verticalScrollBar
+    private var fraction = initialFraction.coerceViewportFraction()
+    private var userScrolled = false
+    private var closed = false
+    private var restoring = true
+    private var restoreRevision = 0L
+    private var restorePassScheduled = false
+    private var publishScheduled = false
+    private val wheelListener = MouseWheelListener(::wheelMoved)
+    private val scrollBarMouseListener = object : MouseAdapter() {
+        override fun mousePressed(event: MouseEvent) {
+            beginUserScroll()
+        }
+
+        override fun mouseReleased(event: MouseEvent) {
+            if (!closed) publishCurrentFraction()
+        }
+    }
+    private val scrollModelListener = ChangeListener {
+        if (restoring && !closed) requestRestorePass(restoreRevision)
+    }
+
+    init {
+        scrollPane.addMouseWheelListener(wheelListener)
+        scrollBar.addMouseListener(scrollBarMouseListener)
+        scrollBar.model.addChangeListener(scrollModelListener)
+    }
+
+    fun restore() {
+        restore(fraction)
+    }
+
+    fun recompose(updateHtml: () -> Unit) {
+        if (closed) return
+        val retained = currentFraction()
+        if (userScrolled) onViewportChanged(retained)
+        updateHtml()
+        restore(retained)
+    }
+
+    fun close(): Double? {
+        if (closed) return null
+        closed = true
+        restoreRevision += 1
+        scrollPane.removeMouseWheelListener(wheelListener)
+        scrollBar.removeMouseListener(scrollBarMouseListener)
+        scrollBar.model.removeChangeListener(scrollModelListener)
+        return currentFraction().takeIf { userScrolled }
+    }
+
+    private fun wheelMoved(event: MouseWheelEvent) {
+        if (closed || event.wheelRotation == 0) return
+        beginUserScroll()
+        if (publishScheduled) return
+        publishScheduled = true
+        schedule {
+            publishScheduled = false
+            if (!closed) publishCurrentFraction()
+        }
+    }
+
+    private fun beginUserScroll() {
+        userScrolled = true
+        restoring = false
+        restoreRevision += 1
+    }
+
+    private fun publishCurrentFraction() {
+        fraction = scrollBar.viewportFraction(fraction)
+        onViewportChanged(fraction)
+    }
+
+    private fun currentFraction(): Double =
+        if (restoring) fraction else scrollBar.viewportFraction(fraction)
+
+    private fun restore(target: Double) {
+        if (closed) return
+        fraction = target.coerceViewportFraction()
+        restoring = true
+        val revision = ++restoreRevision
+        requestRestorePass(revision)
+    }
+
+    private fun requestRestorePass(revision: Long) {
+        if (restorePassScheduled) return
+        restorePassScheduled = true
+        schedule restore@{
+            restorePassScheduled = false
+            if (closed || !restoring) return@restore
+            if (revision != restoreRevision) {
+                requestRestorePass(restoreRevision)
+                return@restore
+            }
+            scrollBar.setViewportFraction(fraction)
+        }
+    }
+}
+
+private fun javax.swing.JScrollBar.viewportFraction(fallback: Double): Double {
+    val scrollable = maximum - minimum - visibleAmount
+    if (scrollable <= 0) return fallback.coerceViewportFraction()
+    return ((value - minimum).toDouble() / scrollable).coerceViewportFraction()
+}
+
+private fun javax.swing.JScrollBar.setViewportFraction(fraction: Double) {
+    val scrollable = (maximum - minimum - visibleAmount).coerceAtLeast(0)
+    value = minimum + (scrollable * fraction.coerceViewportFraction()).toInt()
+}
+
+private fun Double.coerceViewportFraction(): Double =
+    takeIf(Double::isFinite)?.coerceIn(0.0, 1.0) ?: 0.0

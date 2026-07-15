@@ -9,6 +9,7 @@ import com.dlin.focusaide.library.LibraryProcessLocks
 import com.dlin.focusaide.platform.ui.toolwindow.locatorAtViewport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -607,6 +608,71 @@ class ReadingApplicationTest {
     }
 
     @Test
+    fun documentationViewportProgressIsSavedImmediatelyAndRestoredWithinTheChapter() {
+        val dataDirectory = temporaryFolder.newFolder("documentation-progress-library").toPath()
+        val epub = createMinimalEpub(
+            temporaryFolder.newFile("documentation-progress.epub").toPath(),
+            firstChapter = "<p>${"documentation content ".repeat(1_000)}</p>",
+        )
+        val windowId = WindowId("documentation-progress-window")
+
+        ReadingApplication.open(dataDirectory).use { application ->
+            val imported = (
+                application.handle(ReadingIntent.ImportBooks(listOf(epub))) as ReadingOutcome.ImportCompleted
+                ).results.single() as ImportResult.Imported
+            application.handle(ReadingIntent.SelectBook(imported.book.id))
+            val shown = application.handle(
+                ReadingIntent.Show(
+                    windowId,
+                    ReadingSurface.DOCUMENTATION_POPUP,
+                    SurfaceCapabilities(editorAvailable = true, richRenderingAvailable = true),
+                ),
+            ) as ReadingOutcome.Presented
+            val locator = ReadingLocator(SpineItemId("chapter-1"), 2_000)
+
+            val wrongSurface = application.handle(ReadingIntent.ToolWindowViewportChanged(windowId, locator))
+                as ReadingOutcome.Rejected
+            assertEquals("wrong-surface", wrongSurface.code)
+
+            val updated = application.handle(ReadingIntent.DocumentationViewportChanged(windowId, locator))
+
+            assertTrue(updated is ReadingOutcome.StateChanged)
+            assertEquals(locator, application.state().session?.locator)
+            assertSame(
+                "The source popup must keep its presentation token until it closes",
+                shown.presentation,
+                application.state().presentations[windowId],
+            )
+            DriverManager.getConnection(
+                "jdbc:sqlite:${dataDirectory.resolve("library.db").toAbsolutePath()}",
+            ).use { connection ->
+                connection.prepareStatement(
+                    "SELECT spine_item_id, normalized_code_point_offset FROM progress WHERE book_id = ?",
+                ).use { statement ->
+                    statement.setString(1, imported.book.id.value)
+                    statement.executeQuery().use { result ->
+                        assertTrue(result.next())
+                        assertEquals(locator.spineItemId.value, result.getString("spine_item_id"))
+                        assertEquals(locator.normalizedCodePointOffset, result.getLong("normalized_code_point_offset"))
+                    }
+                }
+            }
+
+            application.handle(ReadingIntent.HideAll)
+            val resumed = application.handle(
+                ReadingIntent.Show(
+                    windowId,
+                    ReadingSurface.DOCUMENTATION_POPUP,
+                    SurfaceCapabilities(editorAvailable = true, richRenderingAvailable = true),
+                ),
+            ) as ReadingOutcome.Presented
+            val expectedFraction = locator.normalizedCodePointOffset.toDouble() /
+                resumed.presentation.slice.endExclusive.normalizedCodePointOffset
+            assertEquals(expectedFraction, resumed.presentation.slice.initialViewportFraction, 0.000_001)
+        }
+    }
+
+    @Test
     fun toolWindowViewportProgressIsNotPersistedUntilTheDebounceFlushes() {
         val dataDirectory = temporaryFolder.newFolder("viewport-library").toPath()
         val epub = createMinimalEpub(temporaryFolder.newFile("viewport-guide.epub").toPath())
@@ -627,6 +693,11 @@ class ReadingApplicationTest {
             )
 
             val secondChapter = ReadingLocator(SpineItemId("chapter-2"), normalizedCodePointOffset = 0)
+            val wrongSurface = application.handle(
+                ReadingIntent.DocumentationViewportChanged(windowId, secondChapter),
+            ) as ReadingOutcome.Rejected
+            assertEquals("wrong-surface", wrongSurface.code)
+
             application.handle(ReadingIntent.ToolWindowViewportChanged(windowId, secondChapter))
             assertEquals(secondChapter, application.state().session?.locator)
 

@@ -113,6 +113,29 @@ class SurfaceCoordinatorEngineTest : BasePlatformTestCase() {
         assertEquals(context.windowId, host.synchronized.single().excludedWindowId)
     }
 
+    fun testDocumentationViewportChangeIsForwardedWithoutReloadingItsPopup() {
+        val context = SurfaceContext(project, editor = null, richRenderingAvailable = true)
+        val source = presentation(ReadingSurface.DOCUMENTATION_POPUP).copy(windowId = context.windowId)
+        val other = source.copy(windowId = WindowId("other-window"))
+        val locator = ReadingLocator(SpineItemId("chapter"), 42)
+        val state = applicationState(mapOf(source.windowId to source, other.windowId to other))
+        val controller = RecordingController(ReadingOutcome.StateChanged(state), state)
+        val host = RecordingHost()
+
+        SurfaceCoordinatorEngine(controller, host).documentationViewportChanged(
+            context,
+            locator,
+            epoch(context),
+        )
+
+        assertEquals(
+            ReadingIntent.DocumentationViewportChanged(context.windowId, locator),
+            controller.intents.single(),
+        )
+        assertEquals(setOf(source, other), host.synchronized.single().presentations.toSet())
+        assertEquals(context.windowId, host.synchronized.single().excludedWindowId)
+    }
+
     fun testSurfaceEpochInvalidatesLateGlobalAndPerWindowWork() {
         val tracker = SurfaceEpochTracker()
         val firstWindow = WindowId("first")

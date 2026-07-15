@@ -1,6 +1,8 @@
 package com.dlin.focusaide.platform.ui.toolwindow
 
 import com.dlin.focusaide.domain.ReadingSlice
+import com.dlin.focusaide.platform.ui.ReaderHtmlComposer
+import com.dlin.focusaide.platform.ui.installSanitizedDataImageEditorKit
 import com.intellij.openapi.Disposable
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.jcef.JBCefApp
@@ -15,6 +17,8 @@ import org.cef.handler.CefLoadHandlerAdapter
 import org.cef.handler.CefRequestHandlerAdapter
 import org.cef.network.CefRequest
 import java.awt.BorderLayout
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import javax.swing.event.HyperlinkEvent
 import javax.swing.JComponent
 import javax.swing.JEditorPane
@@ -71,6 +75,7 @@ internal class JcefReadingPane(
             setProperty(JBCefBrowserBase.Properties.NO_DEFAULT_AUTH_CREDENTIALS, true)
         }
     private val viewportQuery = JBCefJSQuery.create(browser as JBCefBrowserBase)
+    private val documentUrls = ReaderDocumentUrls()
     private var viewportListener: (Double) -> Unit = {}
     @Volatile
     private var initialViewportFraction = 0.0
@@ -113,14 +118,25 @@ internal class JcefReadingPane(
             request: CefRequest,
             userGesture: Boolean,
             isRedirect: Boolean,
-        ): Boolean = blockOrConfirm(request.url)
+        ): Boolean = shouldBlockReaderNavigation(
+            rawUrl = request.url,
+            isMainFrame = frame.isMain,
+            userGesture = userGesture,
+            isRedirect = isRedirect,
+            isReaderDocument = documentUrls::owns,
+            onInternalLink = onInternalLink,
+            onExternalLink = onExternalLink,
+        )
 
         override fun onOpenURLFromTab(
             cefBrowser: CefBrowser,
             frame: CefFrame,
             targetUrl: String,
             userGesture: Boolean,
-        ): Boolean = blockOrConfirm(targetUrl)
+        ): Boolean {
+            notifyReaderLink(targetUrl, onInternalLink, onExternalLink)
+            return true
+        }
     }
 
     init {
@@ -138,12 +154,12 @@ internal class JcefReadingPane(
 
     override fun render(slice: ReadingSlice, style: RichReadingStyle) {
         initialViewportFraction = slice.initialViewportFraction
-        browser.loadHTML(themedHtml(slice, style))
+        browser.loadHTML(themedHtml(slice, style), documentUrls.next())
     }
 
     override fun clear() {
         initialViewportFraction = 0.0
-        browser.loadHTML(themedHtml(null, RichReadingStyle.ideDefault()))
+        browser.loadHTML(themedHtml(null, RichReadingStyle.ideDefault()), documentUrls.next())
     }
 
     override fun setViewportListener(listener: (Double) -> Unit) {
@@ -157,20 +173,62 @@ internal class JcefReadingPane(
         browser.dispose()
     }
 
-    private fun blockOrConfirm(rawUrl: String): Boolean {
-        val spineTarget = com.dlin.focusaide.platform.ui.ExternalLinkSupport.spineTarget(rawUrl)
-        if (spineTarget != null) {
-            UIUtil.invokeLaterIfNeeded { onInternalLink(spineTarget) }
-            return true
-        }
-        val target = com.dlin.focusaide.platform.ui.ExternalLinkSupport.confirmedTarget(rawUrl)
-        if (target != null) {
-            UIUtil.invokeLaterIfNeeded { onExternalLink(target) }
-            return true
-        }
-        return !rawUrl.startsWith("data:", ignoreCase = true) &&
-            !rawUrl.equals("about:blank", ignoreCase = true)
+}
+
+internal class ReaderDocumentUrls(
+    private val namespace: String = UUID.randomUUID().toString(),
+) {
+    private val revision = AtomicLong()
+    private val allowedPrefix = "file:///focusaide-reader/$namespace/"
+
+    init {
+        require(namespace.matches(NAMESPACE_PATTERN))
     }
+
+    fun next(): String = "$allowedPrefix${revision.incrementAndGet()}.html"
+
+    fun owns(rawUrl: String): Boolean {
+        if (!rawUrl.startsWith(allowedPrefix)) return false
+        return rawUrl.removePrefix(allowedPrefix).matches(DOCUMENT_NAME_PATTERN)
+    }
+
+    companion object {
+        private val NAMESPACE_PATTERN = Regex("[A-Za-z0-9-]+")
+        private val DOCUMENT_NAME_PATTERN = Regex("[1-9][0-9]*\\.html")
+    }
+}
+
+internal fun shouldBlockReaderNavigation(
+    rawUrl: String,
+    isMainFrame: Boolean,
+    userGesture: Boolean,
+    isRedirect: Boolean,
+    isReaderDocument: (String) -> Boolean,
+    onInternalLink: (com.dlin.focusaide.platform.ui.ExternalLinkSupport.SpineLinkTarget) -> Unit,
+    onExternalLink: (String) -> Unit,
+): Boolean {
+    if (notifyReaderLink(rawUrl, onInternalLink, onExternalLink)) return true
+    val automaticMainDocument = isMainFrame && !userGesture && !isRedirect
+    return !automaticMainDocument ||
+        !(rawUrl.equals("about:blank", ignoreCase = true) || isReaderDocument(rawUrl))
+}
+
+private fun notifyReaderLink(
+    rawUrl: String,
+    onInternalLink: (com.dlin.focusaide.platform.ui.ExternalLinkSupport.SpineLinkTarget) -> Unit,
+    onExternalLink: (String) -> Unit,
+): Boolean {
+    val spineTarget = com.dlin.focusaide.platform.ui.ExternalLinkSupport.spineTarget(rawUrl)
+    if (spineTarget != null) {
+        UIUtil.invokeLaterIfNeeded { onInternalLink(spineTarget) }
+        return true
+    }
+    val target = com.dlin.focusaide.platform.ui.ExternalLinkSupport.confirmedTarget(rawUrl)
+    if (target != null) {
+        UIUtil.invokeLaterIfNeeded { onExternalLink(target) }
+        return true
+    }
+    return false
 }
 
 internal class SwingReadingPane(
@@ -181,6 +239,7 @@ internal class SwingReadingPane(
         isEditable = false
         isOpaque = true
         putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
+        installSanitizedDataImageEditorKit()
         addHyperlinkListener { event ->
             if (event.eventType == HyperlinkEvent.EventType.ACTIVATED) {
                 val rawUrl = event.url?.toExternalForm() ?: event.description
@@ -237,8 +296,9 @@ private fun themedHtml(slice: ReadingSlice?, style: RichReadingStyle): String {
     val background = UIUtil.getPanelBackground().toCssHex()
     val foreground = UIUtil.getLabelForeground().toCssHex()
     val body = slice?.richHtml?.value ?: slice?.plainText?.let(::escapeHtml).orEmpty()
-    return """
-        <html><head><style>
+    return ReaderHtmlComposer.compose(
+        contentHtml = body,
+        themeCss = """
         html, body { background: $background; color: $foreground; }
         body { font-family: '${style.fontFamily.escapeCssString()}'; font-size: ${style.fontSize}px; line-height: ${style.lineSpacing}; padding: 16px 20px; }
         h1, h2, h3, h4, h5, h6 { color: $foreground; }
@@ -248,8 +308,8 @@ private fun themedHtml(slice: ReadingSlice?, style: RichReadingStyle): String {
         table { border-collapse: collapse; }
         th, td { border: 1px solid $foreground; padding: 4px 6px; }
         img { max-width: 100%; height: auto; }
-        </style></head><body>$body</body></html>
-    """.trimIndent()
+        """.trimIndent(),
+    )
 }
 
 private fun String.escapeCssString(): String = replace("\\", "\\\\").replace("'", "\\'")

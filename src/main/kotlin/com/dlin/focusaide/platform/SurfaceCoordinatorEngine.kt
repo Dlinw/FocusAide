@@ -204,6 +204,17 @@ internal class SurfaceCoordinatorEngine(
         epoch = epoch,
     )
 
+    fun documentationViewportChanged(
+        context: SurfaceContext,
+        locator: ReadingLocator,
+        epoch: SurfaceEpoch,
+    ): ReadingOutcome = dispatchAndSynchronize(
+        context = context,
+        intent = ReadingIntent.DocumentationViewportChanged(context.windowId, locator),
+        excludedWindowId = context.windowId,
+        epoch = epoch,
+    )
+
     fun dismiss(context: SurfaceContext): ReadingOutcome {
         host.hide(context.windowId)
         return application.handle(ReadingIntent.Dismiss(context.windowId))

@@ -14,6 +14,7 @@ import com.dlin.focusaide.platform.settings.FocusAideSettings
 import com.dlin.focusaide.platform.ui.CommentInlayPresentation
 import com.dlin.focusaide.platform.ui.ReadingPopups
 import com.dlin.focusaide.platform.ui.status.FocusAideStatusBarWidget
+import com.dlin.focusaide.platform.ui.toolwindow.locatorAtViewport
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
@@ -53,6 +54,7 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
     private val statusWidgets = ConcurrentHashMap<WindowId, FocusAideStatusBarWidget>()
     private val latestPresentationEpochs = ConcurrentHashMap<WindowId, SurfaceEpoch>()
     private val popups = ConcurrentHashMap<WindowId, JBPopup>()
+    private val pendingDocumentationCloses = ConcurrentHashMap<WindowId, PendingDocumentationClose>()
     private val inlays = ConcurrentHashMap<WindowId, CommentInlayPresentation>()
     private val suppressedPopupClosures = Collections.newSetFromMap(ConcurrentHashMap<JBPopup, Boolean>())
     private val suppressedToolWindowClosures = Collections.newSetFromMap(ConcurrentHashMap<WindowId, Boolean>())
@@ -129,6 +131,7 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
         val requested = surface ?: settings.selectedSurface
         settings.selectedSurface = requested
         val context = context(project)
+        pendingDocumentationCloses.remove(context.windowId)
         val epoch = visibilityBarrier.capture(context.windowId)
         return guardedOutcome(context, epoch) { engine.show(context, requested, epoch) }
     }
@@ -391,7 +394,13 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
     }
 
     override fun present(context: SurfaceContext, presentation: WindowPresentation, epoch: SurfaceEpoch) {
-        if (presentation.windowId != context.windowId || !canRun(context, epoch)) return
+        if (
+            presentation.windowId != context.windowId ||
+            pendingDocumentationCloses.containsKey(context.windowId) ||
+            !canRun(context, epoch)
+        ) {
+            return
+        }
         latestPresentationEpochs[presentation.windowId] = epoch
         UIUtil.invokeLaterIfNeeded {
             if (!presentationCommitIsCurrent(context, presentation, epoch)) return@invokeLaterIfNeeded
@@ -423,6 +432,7 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
             }
             byWindow.forEach { (windowId, presentation) ->
                 if (windowId == excludedWindowId) return@forEach
+                if (pendingDocumentationCloses.containsKey(windowId)) return@forEach
                 val context = contexts[windowId] ?: return@forEach
                 val targetEpoch = if (windowId == epoch.windowId) {
                     epoch
@@ -461,6 +471,7 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
             statusWidgets.clear()
             latestPresentationEpochs.clear()
             popups.clear()
+            pendingDocumentationCloses.clear()
             inlays.clear()
             suppressedPopupClosures.clear()
             suppressedToolWindowClosures.clear()
@@ -529,19 +540,31 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
         hideVisuals(context.windowId, hideToolWindow = presentation.actualSurface != ReadingSurface.TOOL_WINDOW)
         when (presentation.actualSurface) {
             ReadingSurface.TOOL_WINDOW -> showToolWindow(context, presentation, epoch)
-            ReadingSurface.DOCUMENTATION_POPUP -> showDocumentation(context, presentation)
+            ReadingSurface.DOCUMENTATION_POPUP -> showDocumentation(context, presentation, epoch)
             ReadingSurface.COMPLETION_POPUP -> showCompletion(context, presentation)
             ReadingSurface.COMMENT_INLAY -> showComment(context, presentation)
             ReadingSurface.STATUS_BAR -> statusWidgets[context.windowId]?.showText(presentation.slice.plainText)
         }
     }
 
-    private fun showDocumentation(context: SurfaceContext, presentation: WindowPresentation) {
-        var created: JBPopup? = null
-        created = ReadingPopups.showDocumentation(context, presentation) {
-            popupClosed(context, created)
-        }
-        created?.let { popups[context.windowId] = it }
+    private fun showDocumentation(
+        context: SurfaceContext,
+        presentation: WindowPresentation,
+        epoch: SurfaceEpoch,
+    ) {
+        val bookId = activeState()?.session?.bookId ?: return
+        val session = DocumentationPopupSession(context, bookId, presentation, epoch)
+        session.popup = ReadingPopups.showDocumentation(
+            context = context,
+            presentation = presentation,
+            onViewportChanged = { fraction ->
+                documentationViewportChanged(session, fraction)
+            },
+            onClosed = { fraction ->
+                documentationPopupClosed(session, fraction)
+            },
+        )
+        session.popup?.let { popups[context.windowId] = it }
     }
 
     private fun showCompletion(context: SurfaceContext, presentation: WindowPresentation) {
@@ -581,6 +604,115 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
             dismissModelAsync(context.windowId)
         }
     }
+
+    private fun documentationViewportChanged(
+        session: DocumentationPopupSession,
+        fraction: Double,
+    ) {
+        val context = session.context
+        val popup = session.popup
+        if (popup == null || popups[context.windowId] !== popup) return
+        val locator = session.presentation.slice.locatorAtViewport(fraction)
+        executeOperation {
+            if (popups[context.windowId] !== popup || !canRun(context, session.epoch)) return@executeOperation
+            val state = activeState() ?: return@executeOperation
+            if (
+                state.session?.bookId != session.bookId ||
+                state.presentations[context.windowId] !== session.presentation
+            ) {
+                return@executeOperation
+            }
+            engine.documentationViewportChanged(context, locator, session.epoch)
+        }
+    }
+
+    private fun documentationPopupClosed(
+        session: DocumentationPopupSession,
+        finalFraction: Double?,
+    ) {
+        val context = session.context
+        val popup = session.popup
+        if (popup == null) return
+        if (suppressedPopupClosures.remove(popup)) {
+            saveDocumentationViewportIfCurrent(session, finalFraction)
+            return
+        }
+        if (!popups.remove(context.windowId, popup)) return
+        val stateAtClose = activeState() ?: return
+        val saveFinalViewport =
+            stateAtClose.session?.bookId == session.bookId &&
+                stateAtClose.presentations[context.windowId] === session.presentation
+        val close = PendingDocumentationClose()
+        pendingDocumentationCloses[context.windowId] = close
+        visibilityBarrier.invalidate(context.windowId)
+        executeOperation {
+            try {
+                if (
+                    pendingDocumentationCloses[context.windowId] !== close ||
+                    popups.containsKey(context.windowId)
+                ) {
+                    return@executeOperation
+                }
+                val existing = existingApplication() ?: return@executeOperation
+                if (saveFinalViewport) {
+                    val currentState = runCatching(existing::state).getOrNull() ?: return@executeOperation
+                    if (
+                        currentState.session?.bookId == session.bookId &&
+                        currentState.presentations[context.windowId] === session.presentation
+                    ) {
+                        finalFraction?.let { fraction ->
+                            existing.handle(
+                                ReadingIntent.DocumentationViewportChanged(
+                                    context.windowId,
+                                    session.presentation.slice.locatorAtViewport(fraction),
+                                ),
+                            )
+                        }
+                    }
+                }
+                if (
+                    pendingDocumentationCloses[context.windowId] === close &&
+                    !popups.containsKey(context.windowId)
+                ) {
+                    existing.handle(ReadingIntent.Dismiss(context.windowId))
+                    latestPresentationEpochs.remove(context.windowId)
+                }
+            } finally {
+                pendingDocumentationCloses.remove(context.windowId, close)
+            }
+        }
+    }
+
+    private fun saveDocumentationViewportIfCurrent(
+        session: DocumentationPopupSession,
+        finalFraction: Double?,
+    ) {
+        val context = session.context
+        val fraction = finalFraction ?: return
+        val stateAtClose = activeState() ?: return
+        if (
+            stateAtClose.session?.bookId != session.bookId ||
+            stateAtClose.presentations[context.windowId] !== session.presentation
+        ) {
+            return
+        }
+        val locator = session.presentation.slice.locatorAtViewport(fraction)
+        executeOperation {
+            val existing = existingApplication() ?: return@executeOperation
+            val state = runCatching(existing::state).getOrNull() ?: return@executeOperation
+            if (
+                state.session?.bookId == session.bookId &&
+                state.presentations[context.windowId] === session.presentation
+            ) {
+                existing.handle(ReadingIntent.DocumentationViewportChanged(context.windowId, locator))
+            }
+        }
+    }
+
+    private fun existingApplication(): ReadingApplicationService? =
+        ApplicationManager.getApplication()
+            .getServiceIfCreated(ReadingApplicationService::class.java)
+            ?.takeUnless(ReadingApplicationService::isDisposed)
 
     private fun dismiss(context: SurfaceContext): ReadingOutcome {
         cancelPendingViewport(context.windowId)
@@ -795,5 +927,16 @@ private data class PendingViewport(
     val epoch: SurfaceEpoch,
     val onApplied: () -> Unit,
 )
+
+private class PendingDocumentationClose
+
+private class DocumentationPopupSession(
+    val context: SurfaceContext,
+    val bookId: BookId,
+    val presentation: WindowPresentation,
+    val epoch: SurfaceEpoch,
+) {
+    var popup: JBPopup? = null
+}
 
 private fun windowId(project: Project): WindowId = WindowId("project:${project.locationHash}")
