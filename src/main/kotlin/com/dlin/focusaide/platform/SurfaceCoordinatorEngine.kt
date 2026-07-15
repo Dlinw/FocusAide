@@ -176,16 +176,6 @@ internal class SurfaceCoordinatorEngine(
         epoch = epoch,
     )
 
-    fun navigateChapter(
-        context: SurfaceContext,
-        direction: NavigationDirection,
-        epoch: SurfaceEpoch,
-    ): ReadingOutcome = dispatchAndSynchronize(
-        context,
-        ReadingIntent.NavigateChapter(context.windowId, direction),
-        epoch = epoch,
-    )
-
     fun jumpTo(
         context: SurfaceContext,
         spineItemId: SpineItemId,

@@ -1,6 +1,8 @@
 package com.dlin.focusaide.platform.ui.toolwindow
 
+import com.dlin.focusaide.application.NavigationDirection
 import com.dlin.focusaide.domain.ReadingSlice
+import com.dlin.focusaide.platform.PageScrollResult
 import com.dlin.focusaide.platform.ui.ReaderHtmlComposer
 import com.dlin.focusaide.platform.ui.installSanitizedDataImageEditorKit
 import com.intellij.openapi.Disposable
@@ -17,8 +19,13 @@ import org.cef.handler.CefLoadHandlerAdapter
 import org.cef.handler.CefRequestHandlerAdapter
 import org.cef.network.CefRequest
 import java.awt.BorderLayout
+import java.awt.Dimension
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import javax.swing.ScrollPaneConstants
 import javax.swing.event.HyperlinkEvent
 import javax.swing.JComponent
 import javax.swing.JEditorPane
@@ -29,6 +36,7 @@ internal interface RichReadingPane : Disposable {
     fun render(slice: ReadingSlice, style: RichReadingStyle = RichReadingStyle.ideDefault())
     fun clear()
     fun setViewportListener(listener: (Double) -> Unit)
+    fun scrollPage(direction: NavigationDirection, onResult: (PageScrollResult) -> Unit)
 }
 
 internal data class RichReadingStyle(
@@ -75,13 +83,19 @@ internal class JcefReadingPane(
             setProperty(JBCefBrowserBase.Properties.NO_DEFAULT_AUTH_CREDENTIALS, true)
         }
     private val viewportQuery = JBCefJSQuery.create(browser as JBCefBrowserBase)
+    private val pageScrollQuery = JBCefJSQuery.create(browser as JBCefBrowserBase)
     private val documentUrls = ReaderDocumentUrls()
+    private val pageScrollRevision = AtomicLong()
+    private val pendingPageScrolls = ConcurrentHashMap<Long, (PageScrollResult) -> Unit>()
     private var viewportListener: (Double) -> Unit = {}
     @Volatile
     private var initialViewportFraction = 0.0
+    @Volatile
+    private var documentReady = false
     private val loadHandler = object : CefLoadHandlerAdapter() {
         override fun onLoadEnd(cefBrowser: CefBrowser, frame: CefFrame, httpStatusCode: Int) {
             if (!frame.isMain) return
+            documentReady = true
             val callback = viewportQuery.inject("String(ratio)")
             val initialFraction = initialViewportFraction.coerceIn(0.0, 1.0)
             cefBrowser.executeJavaScript(
@@ -146,6 +160,17 @@ internal class JcefReadingPane(
             }
             null
         }
+        pageScrollQuery.addHandler { raw ->
+            val separator = raw.indexOf(':')
+            val requestId = raw.substring(0, separator.coerceAtLeast(0)).toLongOrNull()
+            val result = raw.substring(separator + 1).let { value ->
+                runCatching { PageScrollResult.valueOf(value) }.getOrDefault(PageScrollResult.NOT_READY)
+            }
+            requestId?.let(pendingPageScrolls::remove)?.let { callback ->
+                UIUtil.invokeLaterIfNeeded { callback(result) }
+            }
+            null
+        }
         browser.jbCefClient.addLoadHandler(loadHandler, browser.cefBrowser)
         browser.jbCefClient.addRequestHandler(requestHandler, browser.cefBrowser)
     }
@@ -153,11 +178,15 @@ internal class JcefReadingPane(
     override val component: JComponent = browser.component
 
     override fun render(slice: ReadingSlice, style: RichReadingStyle) {
+        cancelPendingPageScrolls()
+        documentReady = false
         initialViewportFraction = slice.initialViewportFraction
         browser.loadHTML(themedHtml(slice, style), documentUrls.next())
     }
 
     override fun clear() {
+        cancelPendingPageScrolls()
+        documentReady = false
         initialViewportFraction = 0.0
         browser.loadHTML(themedHtml(null, RichReadingStyle.ideDefault()), documentUrls.next())
     }
@@ -166,11 +195,48 @@ internal class JcefReadingPane(
         viewportListener = listener
     }
 
+    override fun scrollPage(direction: NavigationDirection, onResult: (PageScrollResult) -> Unit) {
+        if (!documentReady) {
+            onResult(PageScrollResult.NOT_READY)
+            return
+        }
+        val requestId = pageScrollRevision.incrementAndGet()
+        pendingPageScrolls[requestId] = onResult
+        val callback = pageScrollQuery.inject("String(result)")
+        val sign = if (direction == NavigationDirection.PREVIOUS) -1 else 1
+        browser.cefBrowser.executeJavaScript(
+            """
+            (() => {
+              const maximum = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+              const current = Math.max(0, Math.min(maximum, window.scrollY));
+              const distance = Math.max(1, window.innerHeight - 32);
+              const target = Math.max(0, Math.min(maximum, current + ($sign * distance)));
+              const status = Math.abs(target - current) < 1 ? 'BOUNDARY' : 'SCROLLED';
+              if (status === 'SCROLLED') window.scrollTo(0, target);
+              requestAnimationFrame(() => {
+                const result = '$requestId:' + status;
+                $callback;
+              });
+            })();
+            """.trimIndent(),
+            browser.cefBrowser.url,
+            0,
+        )
+    }
+
     override fun dispose() {
         browser.jbCefClient.removeLoadHandler(loadHandler, browser.cefBrowser)
         browser.jbCefClient.removeRequestHandler(requestHandler, browser.cefBrowser)
+        cancelPendingPageScrolls()
+        pageScrollQuery.dispose()
         viewportQuery.dispose()
         browser.dispose()
+    }
+
+    private fun cancelPendingPageScrolls() {
+        pendingPageScrolls.values.toList().also { pendingPageScrolls.clear() }.forEach { callback ->
+            UIUtil.invokeLaterIfNeeded { callback(PageScrollResult.NOT_READY) }
+        }
     }
 
 }
@@ -235,7 +301,13 @@ internal class SwingReadingPane(
     private val onExternalLink: (String) -> Unit = {},
     private val onInternalLink: (com.dlin.focusaide.platform.ui.ExternalLinkSupport.SpineLinkTarget) -> Unit = {},
 ) : RichReadingPane {
-    private val editor = JEditorPane("text/html", "").apply {
+    private val editor = object : JEditorPane("text/html", "") {
+        override fun getScrollableTracksViewportWidth(): Boolean = true
+
+        override fun getScrollableTracksViewportHeight(): Boolean = false
+
+        override fun getMinimumSize(): Dimension = super.getMinimumSize().apply { width = 0 }
+    }.apply {
         isEditable = false
         isOpaque = true
         putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
@@ -253,13 +325,22 @@ internal class SwingReadingPane(
             }
         }
     }
-    private val scrollPane = JBScrollPane(editor)
+    private val scrollPane = JBScrollPane(editor).apply {
+        horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+    }
     private var viewportListener: (Double) -> Unit = {}
+    private var layoutReady = false
     override val component: JComponent = JPanel(BorderLayout()).apply {
         add(scrollPane, BorderLayout.CENTER)
     }
 
     init {
+        scrollPane.viewport.addComponentListener(object : ComponentAdapter() {
+            override fun componentResized(event: ComponentEvent) {
+                editor.revalidate()
+                editor.repaint()
+            }
+        })
         scrollPane.verticalScrollBar.addAdjustmentListener { event ->
             val bar = event.adjustable
             val scrollable = (bar.maximum - bar.visibleAmount).coerceAtLeast(1)
@@ -268,21 +349,43 @@ internal class SwingReadingPane(
     }
 
     override fun render(slice: ReadingSlice, style: RichReadingStyle) {
+        layoutReady = false
         editor.text = themedHtml(slice, style)
         editor.caretPosition = 0
         UIUtil.invokeLaterIfNeeded {
             val bar = scrollPane.verticalScrollBar
             val maximum = (bar.maximum - bar.visibleAmount).coerceAtLeast(0)
             bar.value = (maximum * slice.initialViewportFraction.coerceIn(0.0, 1.0)).toInt()
+            layoutReady = true
         }
     }
 
     override fun clear() {
+        layoutReady = false
         editor.text = themedHtml(null, RichReadingStyle.ideDefault())
     }
 
     override fun setViewportListener(listener: (Double) -> Unit) {
         viewportListener = listener
+    }
+
+    override fun scrollPage(direction: NavigationDirection, onResult: (PageScrollResult) -> Unit) {
+        val scrollBar = scrollPane.verticalScrollBar
+        val maximumValue = (scrollBar.maximum - scrollBar.visibleAmount).coerceAtLeast(scrollBar.minimum)
+        if (maximumValue <= scrollBar.minimum && !layoutReady) {
+            onResult(PageScrollResult.NOT_READY)
+            return
+        }
+        val sign = if (direction == NavigationDirection.PREVIOUS) -1 else 1
+        val unit = scrollBar.getUnitIncrement(sign).coerceAtLeast(16)
+        val distance = (scrollBar.visibleAmount - unit).coerceAtLeast(unit)
+        val target = (scrollBar.value + sign * distance).coerceIn(scrollBar.minimum, maximumValue)
+        if (target == scrollBar.value) {
+            onResult(PageScrollResult.BOUNDARY)
+            return
+        }
+        scrollBar.value = target
+        onResult(PageScrollResult.SCROLLED)
     }
 
     internal fun displayedText(): String = editor.text

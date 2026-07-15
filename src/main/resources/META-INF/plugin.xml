@@ -56,18 +56,10 @@
     <actions>
         <group id="FocusAide.Actions" popup="true">
             <action id="FocusAide.Toggle" class="com.dlin.focusaide.platform.actions.ToggleReaderAction">
-                <keyboard-shortcut keymap="$default" first-keystroke="ctrl INSERT" replace-all="true"/>
-                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl INSERT" replace-all="true"/>
-            </action>
-            <action id="FocusAide.CycleSurface" class="com.dlin.focusaide.platform.actions.CycleSurfaceAction">
-                <keyboard-shortcut keymap="$default" first-keystroke="ctrl DELETE" replace-all="true"/>
-                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl DELETE" replace-all="true"/>
-            </action>
-            <action id="FocusAide.PreviousChapter" class="com.dlin.focusaide.platform.actions.PreviousChapterAction">
                 <keyboard-shortcut keymap="$default" first-keystroke="ctrl HOME" replace-all="true"/>
                 <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl HOME" replace-all="true"/>
             </action>
-            <action id="FocusAide.NextChapter" class="com.dlin.focusaide.platform.actions.NextChapterAction">
+            <action id="FocusAide.CycleSurface" class="com.dlin.focusaide.platform.actions.CycleSurfaceAction">
                 <keyboard-shortcut keymap="$default" first-keystroke="ctrl END" replace-all="true"/>
                 <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl END" replace-all="true"/>
             </action>

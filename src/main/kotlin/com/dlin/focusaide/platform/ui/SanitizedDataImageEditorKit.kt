@@ -8,6 +8,10 @@ import java.net.URLStreamHandler
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
+import java.awt.Graphics
+import java.awt.Rectangle
+import java.awt.Shape
+import kotlin.math.min
 import javax.swing.JEditorPane
 import javax.swing.text.Element
 import javax.swing.text.View
@@ -37,12 +41,59 @@ private class SanitizedDataImageViewFactory : HTMLEditorKit.HTMLFactory() {
 }
 
 private class SanitizedDataImageView(element: Element) : ImageView(element) {
+    private var allocatedWidth = Float.POSITIVE_INFINITY
     private val embeddedUrl: URL? by lazy {
         val source = element.attributes.getAttribute(HTML.Attribute.SRC)?.toString() ?: return@lazy null
         embeddedImageUrl(source)
     }
 
     override fun getImageURL(): URL? = embeddedUrl
+
+    override fun setSize(width: Float, height: Float) {
+        allocatedWidth = width.takeIf { it.isFinite() && it > 0f } ?: Float.POSITIVE_INFINITY
+        super.setSize(width, height)
+    }
+
+    override fun getPreferredSpan(axis: Int): Float {
+        val intrinsicWidth = intrinsicWidth()
+        val scale = min(1f, allocatedWidth / intrinsicWidth)
+        return when (axis) {
+            View.X_AXIS -> intrinsicWidth * scale
+            View.Y_AXIS -> intrinsicHeight() * scale
+            else -> super.getPreferredSpan(axis)
+        }
+    }
+
+    override fun getMinimumSpan(axis: Int): Float =
+        if (axis == View.X_AXIS) 0f else getPreferredSpan(axis)
+
+    override fun getMaximumSpan(axis: Int): Float = getPreferredSpan(axis)
+
+    private fun intrinsicWidth(): Float =
+        image?.getWidth(container)?.takeIf { it > 0 }?.toFloat()
+            ?: super.getPreferredSpan(View.X_AXIS).coerceAtLeast(1f)
+
+    private fun intrinsicHeight(): Float =
+        image?.getHeight(container)?.takeIf { it > 0 }?.toFloat()
+            ?: super.getPreferredSpan(View.Y_AXIS).coerceAtLeast(1f)
+
+    override fun paint(graphics: Graphics, allocation: Shape) {
+        val loadedImage = image ?: return super.paint(graphics, allocation)
+        val bounds = allocation.bounds
+        val intrinsicWidth = loadedImage.getWidth(container).takeIf { it > 0 } ?: return super.paint(graphics, allocation)
+        val intrinsicHeight = loadedImage.getHeight(container).takeIf { it > 0 } ?: return super.paint(graphics, allocation)
+        val targetWidth = min(bounds.width, intrinsicWidth).coerceAtLeast(1)
+        val targetHeight = (intrinsicHeight.toDouble() * targetWidth / intrinsicWidth).toInt().coerceAtLeast(1)
+        val target = Rectangle(bounds.x, bounds.y, targetWidth, targetHeight.coerceAtMost(bounds.height))
+        graphics.drawImage(
+            loadedImage,
+            target.x,
+            target.y,
+            target.width,
+            target.height,
+            container,
+        )
+    }
 }
 
 private fun embeddedImageUrl(source: String): URL? {

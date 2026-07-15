@@ -1,6 +1,7 @@
 package com.dlin.focusaide.platform.ui.toolwindow
 
 import com.dlin.focusaide.application.ReadingIntent
+import com.dlin.focusaide.application.NavigationDirection
 import com.dlin.focusaide.application.ReadingOutcome
 import com.dlin.focusaide.application.WindowPresentation
 import com.dlin.focusaide.domain.Book
@@ -13,6 +14,7 @@ import com.dlin.focusaide.publication.PublicationImportException
 import com.dlin.focusaide.publication.TxtPublicationImporter
 import com.dlin.focusaide.platform.FocusAideBundle
 import com.dlin.focusaide.platform.ReadingApplicationService
+import com.dlin.focusaide.platform.PageScrollResult
 import com.dlin.focusaide.platform.SurfaceCoordinator
 import com.dlin.focusaide.platform.SurfaceEpoch
 import com.dlin.focusaide.platform.ToolWindowSurface
@@ -164,6 +166,14 @@ private class FocusAideToolWindowView(
         lastPresentation = null
         richPane.clear()
         progress.text = ""
+    }
+
+    override fun scrollPage(direction: NavigationDirection, onResult: (PageScrollResult) -> Unit) {
+        if (disposed) {
+            onResult(PageScrollResult.NOT_READY)
+            return
+        }
+        richPane.scrollPage(direction, onResult)
     }
 
     override fun dispose() {

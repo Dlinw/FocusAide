@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit
 
 class ReadingApplicationTest {
     @Test
-    fun chapterNavigationIsIndependentFromRichPageNavigation() {
+    fun richPageNavigationCrossesChapterBoundariesAtTheCorrectEdge() {
         val dataDirectory = temporaryFolder.newFolder("chapter-navigation-library").toPath()
         val epub = createMinimalEpub(temporaryFolder.newFile("chapter-navigation.epub").toPath())
         val windowId = WindowId("chapter-navigation-window")
@@ -47,7 +47,7 @@ class ReadingApplicationTest {
             )
 
             val nextChapter = application.handle(
-                ReadingIntent.NavigateChapter(windowId, NavigationDirection.NEXT),
+                ReadingIntent.Navigate(windowId, NavigationDirection.NEXT),
             ) as ReadingOutcome.Presented
             assertEquals(SpineItemId("chapter-2"), nextChapter.presentation.slice.startInclusive.spineItemId)
             assertEquals(0L, application.state().session?.locator?.normalizedCodePointOffset)
@@ -61,12 +61,6 @@ class ReadingApplicationTest {
             )
             assertTrue(previousPageAcrossBoundary.presentation.slice.initialViewportFraction > 0.9)
 
-            application.handle(ReadingIntent.NavigateChapter(windowId, NavigationDirection.NEXT))
-            val previousChapter = application.handle(
-                ReadingIntent.NavigateChapter(windowId, NavigationDirection.PREVIOUS),
-            ) as ReadingOutcome.Presented
-            assertEquals(SpineItemId("chapter-1"), previousChapter.presentation.slice.startInclusive.spineItemId)
-            assertEquals(0L, application.state().session?.locator?.normalizedCodePointOffset)
         }
     }
 

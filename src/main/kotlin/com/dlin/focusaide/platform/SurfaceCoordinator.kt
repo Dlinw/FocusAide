@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal interface ToolWindowSurface {
     fun render(presentation: WindowPresentation)
     fun clear()
+    fun scrollPage(direction: NavigationDirection, onResult: (PageScrollResult) -> Unit)
 }
 
 @Service(Service.Level.APP)
@@ -175,6 +176,11 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
     }
 
     fun navigateAsync(project: Project, direction: NavigationDirection) {
+        if (scrollToolWindowPage(project, direction)) return
+        navigateModelAsync(project, direction)
+    }
+
+    private fun navigateModelAsync(project: Project, direction: NavigationDirection) {
         cancelAllPendingViewports()
         val context = context(project)
         val epoch = visibilityBarrier.capture(context.windowId)
@@ -184,14 +190,34 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
         }
     }
 
-    fun navigateChapterAsync(project: Project, direction: NavigationDirection) {
-        cancelAllPendingViewports()
-        val context = context(project)
-        val epoch = visibilityBarrier.capture(context.windowId)
-        executeOperation {
-            if (!canRun(context, epoch)) return@executeOperation
-            guardedOutcome(context, epoch) { engine.navigateChapter(context, direction, epoch) }
+    private fun scrollToolWindowPage(project: Project, direction: NavigationDirection): Boolean {
+        if (disposed.get() || project.isDisposed) return false
+        val windowId = windowId(project)
+        val presentation = activeState()?.presentations?.get(windowId)
+            ?.takeIf { it.actualSurface == ReadingSurface.TOOL_WINDOW }
+            ?: return false
+        val surface = toolWindowSurfaces[windowId] ?: return false
+        val epoch = visibilityBarrier.capture(windowId)
+        UIUtil.invokeLaterIfNeeded {
+            if (
+                toolWindowSurfaces[windowId] !== surface ||
+                activeState()?.presentations?.get(windowId) !== presentation ||
+                !visibilityBarrier.isCurrent(epoch)
+            ) {
+                return@invokeLaterIfNeeded
+            }
+            surface.scrollPage(direction) { result ->
+                if (
+                    result == PageScrollResult.BOUNDARY &&
+                    toolWindowSurfaces[windowId] === surface &&
+                    activeState()?.presentations?.get(windowId) === presentation &&
+                    visibilityBarrier.isCurrent(epoch)
+                ) {
+                    navigateModelAsync(project, direction)
+                }
+            }
         }
+        return true
     }
 
     fun jumpTo(

@@ -25,26 +25,22 @@ class ReadingActionsRegistrationTest : BasePlatformTestCase() {
         assertNotNull("FocusAide actions must be discoverable as one Keymap group", group)
         assertNotNull(actionManager.getAction(TOGGLE_ACTION_ID))
         assertNotNull(actionManager.getAction(CYCLE_SURFACE_ACTION_ID))
-        assertNotNull(actionManager.getAction(PREVIOUS_CHAPTER_ACTION_ID))
-        assertNotNull(actionManager.getAction(NEXT_CHAPTER_ACTION_ID))
         assertTrue(
             group!!.getChildren(actionManager).mapNotNull(actionManager::getId).containsAll(
                 listOf(
                     TOGGLE_ACTION_ID,
                     CYCLE_SURFACE_ACTION_ID,
-                    PREVIOUS_CHAPTER_ACTION_ID,
-                    NEXT_CHAPTER_ACTION_ID,
                     PREVIOUS_ACTION_ID,
                     NEXT_ACTION_ID,
                 ),
             ),
         )
-        assertEffectiveShortcut(TOGGLE_ACTION_ID, KeyEvent.VK_INSERT)
-        assertEffectiveShortcut(CYCLE_SURFACE_ACTION_ID, KeyEvent.VK_DELETE)
-        assertEffectiveShortcut(PREVIOUS_CHAPTER_ACTION_ID, KeyEvent.VK_HOME)
-        assertEffectiveShortcut(NEXT_CHAPTER_ACTION_ID, KeyEvent.VK_END)
+        assertEffectiveShortcut(TOGGLE_ACTION_ID, KeyEvent.VK_HOME)
+        assertEffectiveShortcut(CYCLE_SURFACE_ACTION_ID, KeyEvent.VK_END)
         assertEffectiveShortcut(PREVIOUS_ACTION_ID, KeyEvent.VK_PAGE_UP)
         assertEffectiveShortcut(NEXT_ACTION_ID, KeyEvent.VK_PAGE_DOWN)
+        assertNull(actionManager.getAction(PREVIOUS_CHAPTER_ACTION_ID))
+        assertNull(actionManager.getAction(NEXT_CHAPTER_ACTION_ID))
     }
 
     fun testCycleSurfaceActionSelectsAndPersistsEachDisplayModeInOrder() {

@@ -9,6 +9,8 @@ import com.dlin.focusaide.domain.ReadingSurface
 import com.dlin.focusaide.domain.SanitizedHtml
 import com.dlin.focusaide.domain.SpineItemId
 import com.dlin.focusaide.platform.SurfaceContext
+import com.dlin.focusaide.platform.PageScrollResult
+import com.dlin.focusaide.platform.actions.NEXT_PAGE_ACTION_ID
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
@@ -18,7 +20,11 @@ import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
+import java.util.Base64
 import java.util.ArrayDeque
+import javax.imageio.ImageIO
 import javax.swing.DefaultBoundedRangeModel
 import javax.swing.ImageIcon
 import javax.swing.JEditorPane
@@ -72,6 +78,10 @@ class ReadingPopupsTest : BasePlatformTestCase() {
                 "Resizable Documentation must not retain a horizontal text viewport",
                 javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER,
                 scrollPane.horizontalScrollBarPolicy,
+            )
+            assertTrue(
+                "Documentation still imposes a 320px content minimum",
+                scrollPane.minimumSize.width < JBUI.scale(320),
             )
         } finally {
             popup.cancel()
@@ -132,6 +142,32 @@ class ReadingPopupsTest : BasePlatformTestCase() {
         assertTrue("The embedded EPUB image has no readable height", loaded.iconHeight > 0)
     }
 
+    fun testDocumentationImageShrinksWithItsAllocatedViewportWithoutCreatingAMinimumWidth() {
+        val pane = renderDocumentation(
+            "<div class=\"focusaide-publication\"><img alt=\"wide diagram\" src=\"${pngDataUri(1_200, 600)}\"></div>",
+        )
+        val imageElement = pane.document.defaultRootElement.descendants().single { it.name == "img" }
+        val imageView = (pane.editorKit as HTMLEditorKit).viewFactory.create(imageElement) as ImageView
+        ImageIcon(imageView.image).iconWidth
+
+        imageView.setSize(300f, 1_000f)
+        val wideWidth = imageView.getPreferredSpan(javax.swing.text.View.X_AXIS)
+        val wideHeight = imageView.getPreferredSpan(javax.swing.text.View.Y_AXIS)
+        imageView.setSize(150f, 1_000f)
+        val narrowWidth = imageView.getPreferredSpan(javax.swing.text.View.X_AXIS)
+        val narrowHeight = imageView.getPreferredSpan(javax.swing.text.View.Y_AXIS)
+
+        assertTrue("The embedded image ignored the 300px viewport: $wideWidth", wideWidth <= 300f)
+        assertTrue("The embedded image ignored the resized 150px viewport: $narrowWidth", narrowWidth <= 150f)
+        assertTrue("The embedded image did not dynamically shrink", narrowWidth < wideWidth)
+        assertTrue("The embedded image did not preserve its aspect ratio while shrinking", narrowHeight < wideHeight)
+        assertEquals(
+            "An embedded image still imposes a horizontal minimum width",
+            0f,
+            imageView.getMinimumSpan(javax.swing.text.View.X_AXIS),
+        )
+    }
+
     fun testDocumentationRestoresChapterViewportWithoutReportingProgrammaticScroll() {
         val scrollPane = JBScrollPane()
         scrollPane.verticalScrollBar.model = DefaultBoundedRangeModel(0, 100, 0, 1_000)
@@ -163,12 +199,50 @@ class ReadingPopupsTest : BasePlatformTestCase() {
             schedule = { it() },
         )
         viewport.restore()
-        assertTrue(
+        assertEquals(
             "The Documentation viewport could not scroll to its next page",
+            PageScrollResult.SCROLLED,
             viewport.scrollPage(NavigationDirection.NEXT),
         )
         assertEquals(84, scrollPane.verticalScrollBar.value)
         assertTrue("Keyboard scrolling did not report progress", reported.single() > 0.0)
+        viewport.close()
+    }
+
+    fun testDocumentationPageShortcutDoesNotChangeChapterWhileLayoutIsPending() {
+        val scrollPane = JBScrollPane()
+        scrollPane.verticalScrollBar.model = DefaultBoundedRangeModel(0, 100, 0, 100)
+        val scheduled = ArrayDeque<() -> Unit>()
+        val viewport = DocumentationViewport(
+            scrollPane = scrollPane,
+            initialFraction = 0.0,
+            onViewportChanged = {},
+            schedule = scheduled::addLast,
+        )
+        val invokedActions = mutableListOf<String>()
+        val handler = DocumentationPopupKeyHandler(
+            viewport = viewport,
+            isEventForAction = { _, actionId -> actionId == NEXT_PAGE_ACTION_ID },
+            invokeAction = { actionId, _ -> invokedActions += actionId; true },
+        )
+        val pageDown = KeyEvent(
+            scrollPane,
+            KeyEvent.KEY_PRESSED,
+            0L,
+            InputEvent.CTRL_DOWN_MASK,
+            KeyEvent.VK_PAGE_DOWN,
+            KeyEvent.CHAR_UNDEFINED,
+        )
+
+        viewport.restore()
+        assertTrue(handler.handle(pageDown))
+        assertTrue("A pending layout was mistaken for the end of the chapter", invokedActions.isEmpty())
+
+        scrollPane.verticalScrollBar.maximum = 1_000
+        while (scheduled.isNotEmpty()) scheduled.removeFirst().invoke()
+        assertTrue(handler.handle(pageDown))
+        assertTrue("Ctrl+PageDown did not scroll after layout completed", scrollPane.verticalScrollBar.value > 0)
+        assertTrue(invokedActions.isEmpty())
         viewport.close()
     }
 
@@ -256,6 +330,16 @@ class ReadingPopupsTest : BasePlatformTestCase() {
                 wholeBookProgress = 0.0,
             ),
         )
+    }
+
+
+    private fun pngDataUri(width: Int, height: Int): String {
+        val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+        val bytes = ByteArrayOutputStream().use { output ->
+            ImageIO.write(image, "png", output)
+            output.toByteArray()
+        }
+        return "data:image/png;base64,${Base64.getEncoder().encodeToString(bytes)}"
     }
 }
 

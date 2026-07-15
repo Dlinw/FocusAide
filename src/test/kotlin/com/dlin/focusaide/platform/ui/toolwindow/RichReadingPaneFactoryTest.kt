@@ -1,9 +1,15 @@
 package com.dlin.focusaide.platform.ui.toolwindow
 
+import com.dlin.focusaide.application.NavigationDirection
 import com.dlin.focusaide.domain.ReadingLocator
 import com.dlin.focusaide.domain.ReadingSlice
 import com.dlin.focusaide.domain.SpineItemId
+import com.dlin.focusaide.platform.PageScrollResult
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.ui.components.JBScrollPane
+import java.awt.Component
+import java.awt.Container
+import javax.swing.DefaultBoundedRangeModel
 
 class RichReadingPaneFactoryTest : BasePlatformTestCase() {
     fun testUnsupportedJcefUsesReadableSwingFallback() {
@@ -40,6 +46,23 @@ class RichReadingPaneFactoryTest : BasePlatformTestCase() {
         assertTrue(block(firstRender, firstPane, isRedirect = true))
     }
 
+    fun testSwingToolWindowPagesItsViewportBeforeReportingAChapterBoundary() {
+        val pane = SwingReadingPane()
+        val scrollPane = requireNotNull(pane.component.descendants().filterIsInstance<JBScrollPane>().firstOrNull())
+        scrollPane.setViewportView(null)
+        scrollPane.verticalScrollBar.model = DefaultBoundedRangeModel(0, 100, 0, 1_000)
+        val results = mutableListOf<PageScrollResult>()
+
+        pane.scrollPage(NavigationDirection.NEXT, results::add)
+        assertEquals(PageScrollResult.SCROLLED, results.removeFirst())
+        assertEquals(84, scrollPane.verticalScrollBar.value)
+
+        scrollPane.verticalScrollBar.value = 900
+        pane.scrollPage(NavigationDirection.NEXT, results::add)
+        assertEquals(PageScrollResult.BOUNDARY, results.removeFirst())
+        pane.dispose()
+    }
+
     private fun block(
         url: String,
         documentUrls: ReaderDocumentUrls,
@@ -55,4 +78,11 @@ class RichReadingPaneFactoryTest : BasePlatformTestCase() {
         onInternalLink = {},
         onExternalLink = {},
     )
+}
+
+private fun Component.descendants(): Sequence<Component> = sequence {
+    yield(this@descendants)
+    if (this@descendants is Container) {
+        components.forEach { child -> yieldAll(child.descendants()) }
+    }
 }
