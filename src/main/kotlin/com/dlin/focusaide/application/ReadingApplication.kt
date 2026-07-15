@@ -96,7 +96,14 @@ sealed interface ReadingOutcome {
     ) : ReadingOutcome
 
     data class DataDirectoryConflict(val existingDirectory: Path) : ReadingOutcome
-    data class Rejected(val code: String, val message: String) : ReadingOutcome
+    data class Rejected(val code: String, val message: String) : ReadingOutcome {
+        val requiresBookSelection: Boolean
+            get() = code == NO_ACTIVE_BOOK
+
+        companion object {
+            const val NO_ACTIVE_BOOK = "no-active-book"
+        }
+    }
 }
 
 data class WindowPresentation(
@@ -275,7 +282,7 @@ class ReadingApplication private constructor(
 
     private fun show(intent: ReadingIntent.Show): ReadingOutcome {
         val session = currentState.session
-            ?: return ReadingOutcome.Rejected("no-active-book", "Select a book before reading")
+            ?: return ReadingOutcome.Rejected(ReadingOutcome.Rejected.NO_ACTIVE_BOOK, "Select a book before reading")
         val document = library.document(session.bookId)
             ?: return ReadingOutcome.Rejected("book-not-found", "The active book is unavailable")
         val requested = intent.requestedSurface ?: currentState.selectedSurface
@@ -297,7 +304,7 @@ class ReadingApplication private constructor(
         val currentPresentation = currentState.presentations[intent.windowId]
             ?: return ReadingOutcome.Rejected("not-visible", "Show the reader before navigating")
         val session = currentState.session
-            ?: return ReadingOutcome.Rejected("no-active-book", "Select a book before reading")
+            ?: return ReadingOutcome.Rejected(ReadingOutcome.Rejected.NO_ACTIVE_BOOK, "Select a book before reading")
         val document = library.document(session.bookId)
             ?: return ReadingOutcome.Rejected("book-not-found", "The active book is unavailable")
         val newLocator = when (intent.direction) {
@@ -330,7 +337,7 @@ class ReadingApplication private constructor(
 
     private fun jumpTo(intent: ReadingIntent.JumpTo): ReadingOutcome {
         val session = currentState.session
-            ?: return ReadingOutcome.Rejected("no-active-book", "Select a book before reading")
+            ?: return ReadingOutcome.Rejected(ReadingOutcome.Rejected.NO_ACTIVE_BOOK, "Select a book before reading")
         val document = library.document(session.bookId)
             ?: return ReadingOutcome.Rejected("book-not-found", "The active book is unavailable")
         val spineIndex = document.spineIndex(intent.spineItemId)
@@ -495,7 +502,7 @@ class ReadingApplication private constructor(
             return ReadingOutcome.Rejected("wrong-surface", "Only the Tool Window reports viewport progress")
         }
         val session = currentState.session
-            ?: return ReadingOutcome.Rejected("no-active-book", "Select a book before reading")
+            ?: return ReadingOutcome.Rejected(ReadingOutcome.Rejected.NO_ACTIVE_BOOK, "Select a book before reading")
         val document = library.document(session.bookId)
             ?: return ReadingOutcome.Rejected("book-not-found", "The active book is unavailable")
         val locator = document.normalize(intent.locator)

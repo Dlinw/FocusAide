@@ -577,6 +577,36 @@ class ReadingApplicationTest {
     }
 
     @Test
+    fun switchingEveryDisplayModeKeepsTheExactReadingLocator() {
+        val dataDirectory = temporaryFolder.newFolder("surface-switch-library").toPath()
+        val epub = createMinimalEpub(temporaryFolder.newFile("surface-switch.epub").toPath())
+        val windowId = WindowId("surface-switch-window")
+
+        ReadingApplication.open(dataDirectory).use { application ->
+            val imported = (
+                application.handle(ReadingIntent.ImportBooks(listOf(epub))) as ReadingOutcome.ImportCompleted
+                ).results.single() as ImportResult.Imported
+            application.handle(ReadingIntent.SelectBook(imported.book.id))
+            val locator = requireNotNull(application.state().session).locator
+
+            ReadingSurface.entries.forEach { surface ->
+                val shown = application.handle(
+                    ReadingIntent.Show(
+                        windowId = windowId,
+                        requestedSurface = surface,
+                        capabilities = SurfaceCapabilities(editorAvailable = true, richRenderingAvailable = true),
+                    ),
+                ) as ReadingOutcome.Presented
+
+                assertEquals(surface, shown.presentation.actualSurface)
+                assertEquals(locator, shown.presentation.slice.startInclusive)
+                assertEquals(locator, application.state().session?.locator)
+                assertEquals(surface, application.state().selectedSurface)
+            }
+        }
+    }
+
+    @Test
     fun toolWindowViewportProgressIsNotPersistedUntilTheDebounceFlushes() {
         val dataDirectory = temporaryFolder.newFolder("viewport-library").toPath()
         val epub = createMinimalEpub(temporaryFolder.newFile("viewport-guide.epub").toPath())

@@ -4,32 +4,30 @@ import com.dlin.focusaide.application.ReadingIntent
 import com.dlin.focusaide.application.ReadingOutcome
 import com.dlin.focusaide.application.WindowPresentation
 import com.dlin.focusaide.domain.Book
-import com.dlin.focusaide.domain.CancellationProbe
 import com.dlin.focusaide.domain.ImportResult
-import com.dlin.focusaide.domain.ReadingSurface
 import com.dlin.focusaide.domain.ReadingLocator
 import com.dlin.focusaide.domain.ReadingSlice
+import com.dlin.focusaide.domain.ReadingSurface
 import com.dlin.focusaide.domain.TocEntry
-import com.dlin.focusaide.publication.TxtPublicationImporter
 import com.dlin.focusaide.publication.PublicationImportException
+import com.dlin.focusaide.publication.TxtPublicationImporter
 import com.dlin.focusaide.platform.FocusAideBundle
 import com.dlin.focusaide.platform.ReadingApplicationService
 import com.dlin.focusaide.platform.SurfaceCoordinator
+import com.dlin.focusaide.platform.SurfaceEpoch
 import com.dlin.focusaide.platform.ToolWindowSurface
 import com.dlin.focusaide.platform.settings.FocusAideConfigurable
 import com.dlin.focusaide.platform.settings.FocusAideSettings
 import com.dlin.focusaide.platform.ui.ExternalLinkSupport
-import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.ide.ui.LafManagerListener
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
+import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.options.ShowSettingsUtil
-import com.intellij.openapi.progress.ProgressIndicator
-import com.intellij.openapi.progress.ProgressManager
-import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
@@ -51,11 +49,12 @@ import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.datatransfer.DataFlavor
-import java.awt.event.MouseAdapter
-import java.awt.event.MouseEvent
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import java.nio.file.Path
+import java.util.concurrent.CancellationException
 import javax.swing.DefaultListModel
 import javax.swing.JButton
 import javax.swing.JComponent
@@ -68,6 +67,8 @@ import javax.swing.Timer
 import javax.swing.event.DocumentEvent
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class FocusAideToolWindowFactory : ToolWindowFactory, DumbAware {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
@@ -277,75 +278,67 @@ private class FocusAideToolWindowView(
         val accepted = paths.filter { it.fileName.toString().substringAfterLast('.', "").lowercase() in SUPPORTED_EXTENSIONS }
         if (accepted.isEmpty()) return false
         val importEpoch = coordinator.captureVisibilityEpoch(project)
-        ProgressManager.getInstance().run(object : Task.Backgroundable(
-            project,
-            FocusAideBundle.message("toolWindow.importProgress"),
-            true,
-        ) {
-            private lateinit var outcome: ReadingOutcome
-
-            override fun run(indicator: ProgressIndicator) {
-                indicator.isIndeterminate = true
-                val cancellationProbe = CancellationProbe(indicator::checkCanceled)
+        project.service<PublicationImportRunner>().launch(
+            title = FocusAideBundle.message("toolWindow.importProgress"),
+            operation = { cancellationProbe ->
                 val textEncodingOverrides = accepted
                     .filter { it.fileName.toString().endsWith(".txt", ignoreCase = true) }
                     .mapNotNull { source ->
-                        indicator.checkCanceled()
+                        cancellationProbe.checkCanceled()
                         val preview = try {
                             TxtPublicationImporter().preview(source, cancellationProbe)
                         } catch (_: PublicationImportException) {
                             return@mapNotNull null
                         }
                         if (!preview.requiresConfirmation) return@mapNotNull null
-                        var selected: String? = null
-                        ApplicationManager.getApplication().invokeAndWait {
+                        val selected = withContext(Dispatchers.EDT) {
                             val dialog = TextEncodingDialog(project, source.fileName.toString(), preview)
-                            if (dialog.showAndGet()) selected = dialog.selectedEncoding
-                        }
-                        if (selected == null) {
-                            indicator.cancel()
-                            indicator.checkCanceled()
-                        }
-                        source to selected!!
+                            if (dialog.showAndGet()) dialog.selectedEncoding else null
+                        } ?: throw CancellationException("Text encoding selection was cancelled")
+                        source to selected
                     }
                     .toMap()
-                outcome = application.handle(
+                application.handle(
                     ReadingIntent.ImportBooks(
                         sources = accepted,
                         cancellationProbe = cancellationProbe,
                         textEncodingOverrides = textEncodingOverrides,
                     ),
                 )
-            }
-
-            override fun onSuccess() {
-                if (disposed || project.isDisposed) return
-                val completed = outcome as? ReadingOutcome.ImportCompleted ?: return
-                val imported = completed.results.filterIsInstance<ImportResult.Imported>()
-                refreshLibrary()
-                if (!coordinator.isVisibilityEpochCurrent(importEpoch)) return
-                imported.firstOrNull()?.book?.let { book ->
-                    coordinator.selectBookAndShowAsync(
-                        project,
-                        book.id,
-                        ReadingSurface.TOOL_WINDOW,
-                        expectedEpoch = importEpoch,
-                    )
-                } ?: if (application.stateSnapshot()?.session != null) {
-                    coordinator.showAsync(
-                        project,
-                        ReadingSurface.TOOL_WINDOW,
-                        expectedEpoch = importEpoch,
-                    )
-                } else {
-                    Unit
-                }
-                val failed = completed.results.count { it is ImportResult.Failed }
-                progress.text = FocusAideBundle.message("toolWindow.importComplete", imported.size, failed)
-                showImportReport(completed.results)
-            }
-        })
+            },
+            onCompleted = { outcome -> completeImport(outcome, importEpoch) },
+        )
         return true
+    }
+
+    private fun completeImport(outcome: ReadingOutcome, importEpoch: SurfaceEpoch) {
+        if (disposed || project.isDisposed) return
+        val completed = outcome as? ReadingOutcome.ImportCompleted ?: return
+        val imported = completed.results.filterIsInstance<ImportResult.Imported>()
+        refreshLibrary()
+        if (coordinator.isVisibilityEpochCurrent(importEpoch)) {
+            imported.firstOrNull()?.book?.let { book ->
+                coordinator.selectBookAndShowAsync(
+                    project,
+                    book.id,
+                    ReadingSurface.TOOL_WINDOW,
+                    expectedEpoch = importEpoch,
+                )
+            } ?: if (application.stateSnapshot()?.session != null) {
+                coordinator.showAsync(
+                    project,
+                    ReadingSurface.TOOL_WINDOW,
+                    expectedEpoch = importEpoch,
+                )
+            } else {
+                Unit
+            }
+        }
+        val failed = completed.results.count { it is ImportResult.Failed }
+        progress.text = FocusAideBundle.message("toolWindow.importComplete", imported.size, failed)
+        scheduleImportReport {
+            if (!disposed && !project.isDisposed) showImportReport(completed.results)
+        }
     }
 
     private fun deleteSelectedBook() {

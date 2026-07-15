@@ -154,6 +154,18 @@ internal class SurfaceCoordinatorEngine(
         epoch,
     )
 
+    fun showIfVisible(
+        context: SurfaceContext,
+        requestedSurface: ReadingSurface,
+        epoch: SurfaceEpoch,
+    ): ReadingOutcome {
+        val state = application.state()
+        if (context.windowId !in state.presentations) {
+            return ReadingOutcome.StateChanged(state)
+        }
+        return show(context, requestedSurface, epoch)
+    }
+
     fun navigate(
         context: SurfaceContext,
         direction: NavigationDirection,

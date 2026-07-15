@@ -31,6 +31,11 @@
             id="FocusAide.Status"
             implementation="com.dlin.focusaide.platform.ui.status.FocusAideStatusBarWidgetFactory"/>
 
+        <notificationGroup
+            id="FocusAide"
+            displayType="BALLOON"
+            isLogByDefault="false"/>
+
         <applicationConfigurable
             id="com.dlin.focusaide.settings"
             parentId="tools"
@@ -49,22 +54,32 @@
     </applicationListeners>
 
     <actions>
-        <action id="FocusAide.Toggle" class="com.dlin.focusaide.platform.actions.ToggleReaderAction" text="FocusAide: Show/Hide">
-            <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift R"/>
-        </action>
-        <action id="FocusAide.Previous" class="com.dlin.focusaide.platform.actions.PreviousFragmentAction" text="FocusAide: Previous Fragment">
-            <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift PAGE_UP"/>
-        </action>
-        <action id="FocusAide.Next" class="com.dlin.focusaide.platform.actions.NextFragmentAction" text="FocusAide: Next Fragment">
-            <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift PAGE_DOWN"/>
-        </action>
-        <action id="FocusAide.HideAll" class="com.dlin.focusaide.platform.actions.HideAllAction" text="FocusAide: Hide All">
-            <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift X"/>
-        </action>
-        <action id="FocusAide.ShowToolWindow" class="com.dlin.focusaide.platform.actions.ShowToolWindowAction" text="FocusAide: Show in Tool Window"/>
-        <action id="FocusAide.ShowDocumentation" class="com.dlin.focusaide.platform.actions.ShowDocumentationAction" text="FocusAide: Show as Documentation"/>
-        <action id="FocusAide.ShowCompletion" class="com.dlin.focusaide.platform.actions.ShowCompletionAction" text="FocusAide: Show as Completion"/>
-        <action id="FocusAide.ShowComment" class="com.dlin.focusaide.platform.actions.ShowCommentAction" text="FocusAide: Show as Comment"/>
-        <action id="FocusAide.ShowStatus" class="com.dlin.focusaide.platform.actions.ShowStatusAction" text="FocusAide: Show in Status Bar"/>
+        <group id="FocusAide.Actions" popup="true">
+            <action id="FocusAide.Toggle" class="com.dlin.focusaide.platform.actions.ToggleReaderAction">
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift R"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl alt shift R"/>
+            </action>
+            <action id="FocusAide.CycleSurface" class="com.dlin.focusaide.platform.actions.CycleSurfaceAction">
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift M"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl alt shift M"/>
+            </action>
+            <action id="FocusAide.Previous" class="com.dlin.focusaide.platform.actions.PreviousFragmentAction">
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift PAGE_UP"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl alt shift PAGE_UP"/>
+            </action>
+            <action id="FocusAide.Next" class="com.dlin.focusaide.platform.actions.NextFragmentAction">
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift PAGE_DOWN"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl alt shift PAGE_DOWN"/>
+            </action>
+            <action id="FocusAide.HideAll" class="com.dlin.focusaide.platform.actions.HideAllAction">
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift X"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl alt shift X"/>
+            </action>
+            <action id="FocusAide.ShowToolWindow" class="com.dlin.focusaide.platform.actions.ShowToolWindowAction"/>
+            <action id="FocusAide.ShowDocumentation" class="com.dlin.focusaide.platform.actions.ShowDocumentationAction"/>
+            <action id="FocusAide.ShowCompletion" class="com.dlin.focusaide.platform.actions.ShowCompletionAction"/>
+            <action id="FocusAide.ShowComment" class="com.dlin.focusaide.platform.actions.ShowCommentAction"/>
+            <action id="FocusAide.ShowStatus" class="com.dlin.focusaide.platform.actions.ShowStatusAction"/>
+        </group>
     </actions>
 </idea-plugin>

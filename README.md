@@ -23,11 +23,12 @@ FocusAide 是一个面向 IntelliJ IDEA 的本地 EPUB 与纯文本阅读插件�
 | Action | 默认快捷键 |
 | --- | --- |
 | 显示/隐藏当前模式 | `Ctrl+Alt+Shift+R` |
+| 切换到下一个显示模式 | `Ctrl+Alt+Shift+M` |
 | 上一片段 | `Ctrl+Alt+Shift+Page Up` |
 | 下一片段 | `Ctrl+Alt+Shift+Page Down` |
 | 立即隐藏全部 | `Ctrl+Alt+Shift+X` |
 
-五种显示模式另有无默认绑定的直接 action，可在 `Settings | Keymap` 中自行分配。
+FocusAide 设置页会显示当前 Keymap 中实际生效的快捷键，并可直接跳转到 IDEA 的 Keymap 配置。五种显示模式另有无默认绑定的直接 action，可按需分配。
 
 ## 安装与使用
 

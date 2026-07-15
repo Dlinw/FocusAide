@@ -10,6 +10,7 @@ import com.dlin.focusaide.platform.SurfaceCoordinator
 import com.intellij.openapi.components.service
 import com.intellij.openapi.options.BoundConfigurable
 import com.intellij.openapi.options.ConfigurationException
+import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.ui.Messages
@@ -23,9 +24,12 @@ import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.awt.Component
 import javax.swing.DefaultListCellRenderer
+import javax.swing.JLabel
 import javax.swing.JList
 
 class FocusAideConfigurable : BoundConfigurable(FocusAideBundle.message("settings.displayName")) {
+    private val shortcutLabels = mutableMapOf<String, JLabel>()
+
     override fun createPanel() = panel {
         val settings = service<FocusAideSettings>()
 
@@ -73,6 +77,36 @@ class FocusAideConfigurable : BoundConfigurable(FocusAideBundle.message("setting
             spinner(100..250, 5)
                 .bindIntValue(settings::toolWindowLineSpacingPercent)
                 .comment(FocusAideBundle.message("settings.toolWindowLineSpacing.comment"))
+        }
+
+        group(FocusAideBundle.message("settings.shortcuts")) {
+            FocusAideShortcutSettings.displayedActions().forEach { shortcut ->
+                row(shortcut.displayName) {
+                    label(FocusAideShortcutSettings.currentShortcutText(shortcut.actionId))
+                        .applyToComponent { shortcutLabels[shortcut.actionId] = this }
+                }
+            }
+            row {
+                button(FocusAideBundle.message("settings.shortcuts.configure")) {
+                    ShowSettingsUtil.getInstance().showSettingsDialog(
+                        null,
+                        FocusAideShortcutSettings.KEYMAP_CONFIGURABLE_ID,
+                    )
+                    refreshShortcutLabels()
+                }
+                comment(FocusAideBundle.message("settings.shortcuts.comment"))
+            }
+        }
+    }
+
+    override fun disposeUIResources() {
+        shortcutLabels.clear()
+        super.disposeUIResources()
+    }
+
+    private fun refreshShortcutLabels() {
+        shortcutLabels.forEach { (actionId, label) ->
+            label.text = FocusAideShortcutSettings.currentShortcutText(actionId)
         }
     }
 

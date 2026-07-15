@@ -318,6 +318,31 @@ class EpubPublicationImporterTest {
     }
 
     @Test
+    fun acceptsXmlBeyondTheJaxpDefaultDepthWithinThePluginLimit() {
+        val source = temporaryFolder.newFile("deep-but-valid.epub").toPath()
+        writeEpub(
+            source,
+            linkedMapOf(
+                "mimetype" to "application/epub+zip",
+                "META-INF/container.xml" to CONTAINER.withNestedWrappers(
+                    "<rootfiles>",
+                    "</rootfiles>",
+                    count = 128,
+                ),
+                "EPUB/package.opf" to EPUB3_PACKAGE,
+                "EPUB/nav.xhtml" to EPUB3_NAV,
+                "EPUB/intro.xhtml" to chapter("Introduction", "Safe."),
+                "EPUB/deep-dive.xhtml" to chapter("Deep Dive", "Also safe."),
+            ),
+        )
+
+        val publication = EpubPublicationImporter().importPublication(source)
+
+        assertEquals("FocusAide Guide", publication.title)
+        assertEquals(2, publication.spine.size)
+    }
+
+    @Test
     fun keepsSafeLayoutCssWhileRemovingThemeAndNetworkOverrides() {
         val source = temporaryFolder.newFile("styled.epub").toPath()
         val styledChapter = """
@@ -842,9 +867,13 @@ private data class ExcessivelyNestedXmlFixture(
     val chapterPath: String,
 )
 
-private fun String.withNestedWrappers(openingMarker: String, closingMarker: String): String {
-    val wrappers = "<wrapper>".repeat(300)
-    val closingWrappers = "</wrapper>".repeat(300)
+private fun String.withNestedWrappers(
+    openingMarker: String,
+    closingMarker: String,
+    count: Int = 300,
+): String {
+    val wrappers = "<wrapper>".repeat(count)
+    val closingWrappers = "</wrapper>".repeat(count)
     return replace(openingMarker, wrappers + openingMarker)
         .replace(closingMarker, closingMarker + closingWrappers)
 }

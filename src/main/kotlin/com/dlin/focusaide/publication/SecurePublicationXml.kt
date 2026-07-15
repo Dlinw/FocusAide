@@ -41,6 +41,7 @@ internal object SecurePublicationXml {
                 setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
                 setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
                 setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "")
+                setAttribute(JAXP_MAX_ELEMENT_DEPTH_PROPERTY, MAX_XML_ELEMENT_DEPTH + 1)
             }
             val builder = factory.newDocumentBuilder().apply {
                 setEntityResolver { _, _ -> InputSource(StringReader("")) }
@@ -92,6 +93,7 @@ internal object SecurePublicationXml {
             contentHandler = handler
             errorHandler = handler
             setProperty(DECLARATION_HANDLER_PROPERTY, handler)
+            setProperty(JAXP_MAX_ELEMENT_DEPTH_PROPERTY, MAX_XML_ELEMENT_DEPTH + 1)
         }
         reader.parse(InputSource(ByteArrayInputStream(bytes)))
     }
@@ -154,6 +156,7 @@ private fun Node.localNameOrNodeName(): String = localName ?: nodeName.substring
 private val ENTITY_DECLARATION = Regex("<!ENTITY\\s", RegexOption.IGNORE_CASE)
 private val DOCTYPE = Regex("<!DOCTYPE\\s", RegexOption.IGNORE_CASE)
 private const val DECLARATION_HANDLER_PROPERTY = "http://xml.org/sax/properties/declaration-handler"
+private const val JAXP_MAX_ELEMENT_DEPTH_PROPERTY = "http://www.oracle.com/xml/jaxp/properties/maxElementDepth"
 private const val MAX_XML_ELEMENT_DEPTH = 256
 
 private fun ByteArray.inspectionText(): String = when {

@@ -94,13 +94,17 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
         }
     }
 
-    fun toggleAsync(project: Project) {
+    fun toggleAsync(
+        project: Project,
+        onRejected: (ReadingOutcome.Rejected) -> Unit = {},
+    ) {
+        if (disposed.get() || project.isDisposed) return
         val context = context(project)
         val requested = settings.selectedSurface
         val epoch = visibilityBarrier.capture(context.windowId)
         executeOperation {
             if (!canRunEpoch(context, epoch)) return@executeOperation
-            if (
+            val outcome = if (
                 !visibilityBarrier.isSuppressed() &&
                 application.state().presentations.containsKey(context.windowId)
             ) {
@@ -108,6 +112,11 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
             } else {
                 if (!resumeExplicit(context, epoch)) return@executeOperation
                 guardedOutcome(context, epoch) { engine.show(context, requested, epoch) }
+            }
+            if (outcome is ReadingOutcome.Rejected) {
+                UIUtil.invokeLaterIfNeeded {
+                    if (!project.isDisposed) onRejected(outcome)
+                }
             }
         }
     }
@@ -140,6 +149,17 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
             val allowed = if (automatic) canRun(context, epoch) else resumeExplicit(context, epoch)
             if (!allowed) return@executeOperation
             guardedOutcome(context, epoch) { engine.show(context, requested, epoch) }
+        }
+    }
+
+    fun switchSurfaceIfVisibleAsync(project: Project, surface: ReadingSurface) {
+        settings.selectedSurface = surface
+        if (disposed.get() || project.isDisposed) return
+        val context = context(project)
+        val epoch = visibilityBarrier.capture(context.windowId)
+        executeOperation {
+            if (!canRun(context, epoch)) return@executeOperation
+            guardedOutcome(context, epoch) { engine.showIfVisible(context, surface, epoch) }
         }
     }
 

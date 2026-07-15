@@ -1,12 +1,15 @@
 package com.dlin.focusaide.platform.actions
 
 import com.dlin.focusaide.application.NavigationDirection
+import com.dlin.focusaide.application.ReadingOutcome
 import com.dlin.focusaide.domain.ReadingSurface
 import com.dlin.focusaide.platform.SurfaceCoordinator
+import com.dlin.focusaide.platform.settings.FocusAideSettings
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.project.Project
 
 abstract class FocusAideProjectAction : DumbAwareAction() {
     final override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
@@ -16,11 +19,35 @@ abstract class FocusAideProjectAction : DumbAwareAction() {
     }
 }
 
-class ToggleReaderAction : FocusAideProjectAction() {
+class ToggleReaderAction internal constructor(
+    private val requestToggle: (Project, (ReadingOutcome.Rejected) -> Unit) -> Unit,
+    private val reportRejected: (Project, ReadingOutcome.Rejected) -> Unit,
+) : FocusAideProjectAction() {
+    constructor() : this(
+        requestToggle = { project, onRejected ->
+            service<SurfaceCoordinator>().toggleAsync(project, onRejected)
+        },
+        reportRejected = ToggleReaderFeedback()::report,
+    )
+
     override fun actionPerformed(event: AnActionEvent) {
-        event.project?.let(service<SurfaceCoordinator>()::toggleAsync)
+        val project = event.project ?: return
+        requestToggle(project) { outcome ->
+            reportRejected(project, outcome)
+        }
     }
 }
+
+class CycleSurfaceAction : FocusAideProjectAction() {
+    override fun actionPerformed(event: AnActionEvent) {
+        val project = event.project ?: return
+        val settings = service<FocusAideSettings>()
+        service<SurfaceCoordinator>().switchSurfaceIfVisibleAsync(project, settings.selectedSurface.nextSurface())
+    }
+}
+
+private fun ReadingSurface.nextSurface(): ReadingSurface =
+    ReadingSurface.entries[(ordinal + 1) % ReadingSurface.entries.size]
 
 class PreviousFragmentAction : FocusAideProjectAction() {
     override fun actionPerformed(event: AnActionEvent) {

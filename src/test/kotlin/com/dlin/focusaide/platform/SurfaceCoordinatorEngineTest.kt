@@ -30,6 +30,39 @@ class SurfaceCoordinatorEngineTest : BasePlatformTestCase() {
         assertEquals(1, host.hideAllCalls)
     }
 
+    fun testDisplayModeSwitchShowsTheNewSurfaceOnlyWhenThatWindowIsAlreadyVisible() {
+        val context = SurfaceContext(project, editor = null, richRenderingAvailable = false)
+        val hiddenController = RecordingController(ReadingOutcome.StateChanged(applicationState(emptyMap())))
+        val hiddenHost = RecordingHost()
+
+        SurfaceCoordinatorEngine(hiddenController, hiddenHost).showIfVisible(
+            context,
+            ReadingSurface.DOCUMENTATION_POPUP,
+            epoch(context),
+        )
+
+        assertTrue(hiddenController.intents.isEmpty())
+        assertTrue(hiddenHost.presented.isEmpty())
+
+        val current = presentation(ReadingSurface.STATUS_BAR).copy(windowId = context.windowId)
+        val switched = presentation(ReadingSurface.COMMENT_INLAY).copy(windowId = context.windowId)
+        val visibleController = RecordingController(
+            ReadingOutcome.Presented(switched),
+            applicationState(mapOf(context.windowId to current)),
+        )
+        val visibleHost = RecordingHost()
+
+        SurfaceCoordinatorEngine(visibleController, visibleHost).showIfVisible(
+            context,
+            ReadingSurface.COMMENT_INLAY,
+            epoch(context),
+        )
+
+        val show = visibleController.intents.single() as ReadingIntent.Show
+        assertEquals(ReadingSurface.COMMENT_INLAY, show.requestedSurface)
+        assertSame(switched, visibleHost.presented.single().second)
+    }
+
     fun testNavigationSynchronizesEveryVisibleProjectWindow() {
         val first = presentation(ReadingSurface.STATUS_BAR)
         val second = first.copy(windowId = WindowId("other-window"))
