@@ -56,20 +56,20 @@
     <actions>
         <group id="FocusAide.Actions" popup="true">
             <action id="FocusAide.Toggle" class="com.dlin.focusaide.platform.actions.ToggleReaderAction">
-                <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift R"/>
-                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl alt shift R"/>
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl HOME"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl HOME"/>
             </action>
             <action id="FocusAide.CycleSurface" class="com.dlin.focusaide.platform.actions.CycleSurfaceAction">
-                <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift M"/>
-                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl alt shift M"/>
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl END"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl END"/>
             </action>
             <action id="FocusAide.Previous" class="com.dlin.focusaide.platform.actions.PreviousFragmentAction">
-                <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift PAGE_UP"/>
-                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl alt shift PAGE_UP"/>
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl PAGE_UP"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl PAGE_UP"/>
             </action>
             <action id="FocusAide.Next" class="com.dlin.focusaide.platform.actions.NextFragmentAction">
-                <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift PAGE_DOWN"/>
-                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl alt shift PAGE_DOWN"/>
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl PAGE_DOWN"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="ctrl PAGE_DOWN"/>
             </action>
             <action id="FocusAide.HideAll" class="com.dlin.focusaide.platform.actions.HideAllAction">
                 <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift X"/>

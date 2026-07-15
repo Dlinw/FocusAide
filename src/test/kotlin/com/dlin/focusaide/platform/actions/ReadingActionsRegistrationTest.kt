@@ -30,8 +30,10 @@ class ReadingActionsRegistrationTest : BasePlatformTestCase() {
                 listOf(TOGGLE_ACTION_ID, CYCLE_SURFACE_ACTION_ID),
             ),
         )
-        assertEffectiveShortcut(TOGGLE_ACTION_ID, KeyEvent.VK_R)
-        assertEffectiveShortcut(CYCLE_SURFACE_ACTION_ID, KeyEvent.VK_M)
+        assertEffectiveShortcut(TOGGLE_ACTION_ID, KeyEvent.VK_HOME)
+        assertEffectiveShortcut(CYCLE_SURFACE_ACTION_ID, KeyEvent.VK_END)
+        assertEffectiveShortcut(PREVIOUS_ACTION_ID, KeyEvent.VK_PAGE_UP)
+        assertEffectiveShortcut(NEXT_ACTION_ID, KeyEvent.VK_PAGE_DOWN)
     }
 
     fun testCycleSurfaceActionSelectsAndPersistsEachDisplayModeInOrder() {
@@ -96,7 +98,7 @@ class ReadingActionsRegistrationTest : BasePlatformTestCase() {
         val expected = KeyboardShortcut(
             KeyStroke.getKeyStroke(
                 keyCode,
-                InputEvent.CTRL_DOWN_MASK or InputEvent.ALT_DOWN_MASK or InputEvent.SHIFT_DOWN_MASK,
+                InputEvent.CTRL_DOWN_MASK,
             ),
             null,
         )
@@ -111,5 +113,7 @@ class ReadingActionsRegistrationTest : BasePlatformTestCase() {
         const val ACTION_GROUP_ID = "FocusAide.Actions"
         const val TOGGLE_ACTION_ID = "FocusAide.Toggle"
         const val CYCLE_SURFACE_ACTION_ID = "FocusAide.CycleSurface"
+        const val PREVIOUS_ACTION_ID = "FocusAide.Previous"
+        const val NEXT_ACTION_ID = "FocusAide.Next"
     }
 }
