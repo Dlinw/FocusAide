@@ -35,12 +35,13 @@ class ReadingPopupsTest : BasePlatformTestCase() {
     fun testDocumentationPopupRoutesPageShortcutsAndTracksTheViewportWidth() {
         myFixture.configureByText("Reader.java", "class Reader {}")
         val reported = mutableListOf<Double>()
+        val presentation = documentationPresentation(
+            (1..100).joinToString("") { "<p>Readable paragraph $it</p>" },
+        )
         val popup = requireNotNull(
             ReadingPopups.showDocumentation(
                 context = SurfaceContext(project, myFixture.editor),
-                presentation = documentationPresentation(
-                    (1..100).joinToString("") { "<p>Readable paragraph $it</p>" },
-                ),
+                presentation = presentation,
                 onViewportChanged = reported::add,
                 onClosed = {},
             ),
@@ -70,6 +71,11 @@ class ReadingPopupsTest : BasePlatformTestCase() {
             assertTrue(
                 "The popup did not route its configured next-page shortcut",
                 popup.dispatchKeyEvent(pageDown),
+            )
+            assertEquals(
+                "Global page actions cannot reach the Documentation popup scroller",
+                PageScrollResult.SCROLLED,
+                ReadingPopups.scrollPage(popup, presentation, NavigationDirection.NEXT),
             )
             assertTrue("Ctrl+PageDown did not move the Documentation viewport", scrollPane.verticalScrollBar.value > 0)
             assertFalse("Documentation must not intercept bare PageDown", popup.dispatchKeyEvent(barePageDown))
@@ -107,6 +113,82 @@ class ReadingPopupsTest : BasePlatformTestCase() {
             "Completion still exposes clipped rows through hover expansion",
             list.expandableItemsHandler.isEnabled,
         )
+    }
+
+    fun testCompletionPageShortcutScrollsItsVisibleRowsBeforeGlobalNavigation() {
+        myFixture.configureByText("Reader.java", "class Reader {}")
+        val text = (1..80).joinToString(" ") { index ->
+            "Completion row $index contains enough readable text to require another visible line."
+        }
+        val basePresentation = documentationPresentation("<p>unused</p>")
+        val presentation = basePresentation.copy(
+            requestedSurface = ReadingSurface.COMPLETION_POPUP,
+            actualSurface = ReadingSurface.COMPLETION_POPUP,
+            slice = basePresentation.slice.copy(
+                plainText = text,
+                richHtml = null,
+            ),
+        )
+        val popup = requireNotNull(
+            ReadingPopups.showCompletion(
+                context = SurfaceContext(project, myFixture.editor),
+                presentation = presentation,
+                onClosed = {},
+            ),
+        )
+
+        try {
+            val scrollPane = requireNotNull(popup.content.descendants().filterIsInstance<JBScrollPane>().firstOrNull())
+            scrollPane.verticalScrollBar.model = DefaultBoundedRangeModel(0, 192, 0, 1_920)
+            val pageDown = KeyEvent(
+                myFixture.editor.contentComponent,
+                KeyEvent.KEY_PRESSED,
+                0L,
+                InputEvent.CTRL_DOWN_MASK,
+                KeyEvent.VK_PAGE_DOWN,
+                KeyEvent.CHAR_UNDEFINED,
+            )
+
+            assertTrue("The Completion popup did not route Ctrl+PageDown", popup.dispatchKeyEvent(pageDown))
+            val newerPresentation = presentation.copy(
+                slice = presentation.slice.copy(plainText = "new model slice"),
+            )
+            assertNull(
+                "A stale Completion popup accepted navigation for a newer presentation",
+                ReadingPopups.scrollPage(popup, newerPresentation, NavigationDirection.NEXT),
+            )
+            assertEquals(0, scrollPane.verticalScrollBar.value)
+            assertEquals(
+                "Global page actions cannot reach the Completion popup scroller",
+                PageScrollResult.SCROLLED,
+                ReadingPopups.scrollPage(popup, presentation, NavigationDirection.NEXT),
+            )
+            assertTrue(
+                "Ctrl+PageDown skipped the remaining Completion rows and entered global navigation",
+                scrollPane.verticalScrollBar.value > 0,
+            )
+        } finally {
+            popup.cancel()
+        }
+    }
+
+    fun testPopupKeyHandlerForwardsAPageShortcutExactlyOnce() {
+        val invokedActions = mutableListOf<String>()
+        val handler = ReadingPopupKeyHandler(
+            isEventForAction = { _, actionId -> actionId == NEXT_PAGE_ACTION_ID },
+            invokeAction = { actionId, _ -> invokedActions += actionId; true },
+        )
+        val pageDown = KeyEvent(
+            javax.swing.JPanel(),
+            KeyEvent.KEY_PRESSED,
+            0L,
+            InputEvent.CTRL_DOWN_MASK,
+            KeyEvent.VK_PAGE_DOWN,
+            KeyEvent.CHAR_UNDEFINED,
+        )
+
+        assertTrue(handler.handle(pageDown))
+        assertEquals(listOf(NEXT_PAGE_ACTION_ID), invokedActions)
     }
 
     fun testDocumentationDoesNotExposePublicationCssAsVisibleText() {
@@ -209,7 +291,7 @@ class ReadingPopupsTest : BasePlatformTestCase() {
         viewport.close()
     }
 
-    fun testDocumentationPageShortcutDoesNotChangeChapterWhileLayoutIsPending() {
+    fun testDocumentationPageScrollDoesNotReachTheBoundaryWhileLayoutIsPending() {
         val scrollPane = JBScrollPane()
         scrollPane.verticalScrollBar.model = DefaultBoundedRangeModel(0, 100, 0, 100)
         val scheduled = ArrayDeque<() -> Unit>()
@@ -219,30 +301,105 @@ class ReadingPopupsTest : BasePlatformTestCase() {
             onViewportChanged = {},
             schedule = scheduled::addLast,
         )
-        val invokedActions = mutableListOf<String>()
-        val handler = DocumentationPopupKeyHandler(
-            viewport = viewport,
-            isEventForAction = { _, actionId -> actionId == NEXT_PAGE_ACTION_ID },
-            invokeAction = { actionId, _ -> invokedActions += actionId; true },
-        )
-        val pageDown = KeyEvent(
-            scrollPane,
-            KeyEvent.KEY_PRESSED,
-            0L,
-            InputEvent.CTRL_DOWN_MASK,
-            KeyEvent.VK_PAGE_DOWN,
-            KeyEvent.CHAR_UNDEFINED,
-        )
 
         viewport.restore()
-        assertTrue(handler.handle(pageDown))
-        assertTrue("A pending layout was mistaken for the end of the chapter", invokedActions.isEmpty())
+        assertEquals(
+            "A pending layout was mistaken for the end of the chapter",
+            PageScrollResult.NOT_READY,
+            viewport.scrollPage(NavigationDirection.NEXT),
+        )
 
         scrollPane.verticalScrollBar.maximum = 1_000
         while (scheduled.isNotEmpty()) scheduled.removeFirst().invoke()
-        assertTrue(handler.handle(pageDown))
+        assertEquals(PageScrollResult.SCROLLED, viewport.scrollPage(NavigationDirection.NEXT))
         assertTrue("Ctrl+PageDown did not scroll after layout completed", scrollPane.verticalScrollBar.value > 0)
-        assertTrue(invokedActions.isEmpty())
+        viewport.close()
+    }
+
+    fun testDocumentationZeroRangeRestorePassDoesNotMasqueradeAsChapterBoundary() {
+        val scrollPane = JBScrollPane()
+        scrollPane.verticalScrollBar.model = DefaultBoundedRangeModel(0, 100, 0, 100)
+        val scheduled = ArrayDeque<() -> Unit>()
+        var nowNanos = 0L
+        val viewport = DocumentationViewport(
+            scrollPane = scrollPane,
+            initialFraction = 0.0,
+            onViewportChanged = {},
+            schedule = scheduled::addLast,
+            nowNanos = { nowNanos },
+            layoutSettleNanos = 100L,
+            layoutGeometryReady = { true },
+        )
+
+        viewport.restore()
+        scheduled.removeFirst().invoke()
+
+        assertEquals(
+            "A zero-range restore pass was mistaken for the real end of the Documentation chapter",
+            PageScrollResult.NOT_READY,
+            viewport.scrollPage(NavigationDirection.NEXT),
+        )
+
+        scrollPane.verticalScrollBar.maximum = 1_000
+        while (scheduled.isNotEmpty()) scheduled.removeFirst().invoke()
+        assertEquals(PageScrollResult.SCROLLED, viewport.scrollPage(NavigationDirection.NEXT))
+        assertTrue("Documentation did not become scrollable after its delayed layout", scrollPane.verticalScrollBar.value > 0)
+
+        scrollPane.verticalScrollBar.value = 900
+        nowNanos = 100L
+        assertEquals(PageScrollResult.BOUNDARY, viewport.scrollPage(NavigationDirection.NEXT))
+        viewport.close()
+    }
+
+    fun testStableZeroRangePopupNavigatesAfterLayoutSettles() {
+        val scrollPane = JBScrollPane()
+        scrollPane.verticalScrollBar.model = DefaultBoundedRangeModel(0, 100, 0, 100)
+        val scheduled = ArrayDeque<() -> Unit>()
+        var nowNanos = 0L
+        val viewport = DocumentationViewport(
+            scrollPane = scrollPane,
+            initialFraction = 0.0,
+            onViewportChanged = {},
+            schedule = scheduled::addLast,
+            nowNanos = { nowNanos },
+            layoutSettleNanos = 100L,
+            layoutGeometryReady = { true },
+        )
+
+        viewport.restore()
+        while (scheduled.isNotEmpty()) scheduled.removeFirst().invoke()
+
+        assertEquals(PageScrollResult.NOT_READY, viewport.scrollPage(NavigationDirection.NEXT))
+        nowNanos = 100L
+        assertEquals(
+            "A genuinely short popup never exposed its chapter boundary after layout settled",
+            PageScrollResult.BOUNDARY,
+            viewport.scrollPage(NavigationDirection.NEXT),
+        )
+        viewport.close()
+    }
+
+    fun testPopupPageUpScrollsBeforeInvokingPreviousNavigationAtTheTopEdge() {
+        val scrollPane = JBScrollPane()
+        scrollPane.verticalScrollBar.model = DefaultBoundedRangeModel(900, 100, 0, 1_000)
+        var nowNanos = 0L
+        val viewport = DocumentationViewport(
+            scrollPane = scrollPane,
+            initialFraction = 1.0,
+            onViewportChanged = {},
+            schedule = { it() },
+            nowNanos = { nowNanos },
+            layoutSettleNanos = 100L,
+            layoutGeometryReady = { true },
+        )
+
+        viewport.restore()
+        assertEquals(PageScrollResult.SCROLLED, viewport.scrollPage(NavigationDirection.PREVIOUS))
+        assertTrue("Ctrl+PageUp did not scroll upward within the visible popup", scrollPane.verticalScrollBar.value < 900)
+
+        scrollPane.verticalScrollBar.value = 0
+        nowNanos = 100L
+        assertEquals(PageScrollResult.BOUNDARY, viewport.scrollPage(NavigationDirection.PREVIOUS))
         viewport.close()
     }
 
@@ -331,7 +488,6 @@ class ReadingPopupsTest : BasePlatformTestCase() {
             ),
         )
     }
-
 
     private fun pngDataUri(width: Int, height: Int): String {
         val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)

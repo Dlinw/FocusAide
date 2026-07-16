@@ -64,6 +64,45 @@ class ReadingApplicationTest {
         }
     }
 
+    @Test
+    fun previousCompletionSliceReopensAtItsBottomForContinuousPageUpReading() {
+        val dataDirectory = temporaryFolder.newFolder("completion-page-up-library").toPath()
+        val firstChapter = (1..240).joinToString(" ") { index -> "Readable segment $index." }
+        val epub = createMinimalEpub(
+            temporaryFolder.newFile("completion-page-up.epub").toPath(),
+            firstChapter = firstChapter,
+        )
+        val windowId = WindowId("completion-page-up-window")
+
+        ReadingApplication.open(dataDirectory).use { application ->
+            val imported = (
+                application.handle(ReadingIntent.ImportBooks(listOf(epub))) as ReadingOutcome.ImportCompleted
+                ).results.single() as ImportResult.Imported
+            application.handle(ReadingIntent.SelectBook(imported.book.id))
+            application.handle(
+                ReadingIntent.Show(
+                    windowId,
+                    ReadingSurface.COMPLETION_POPUP,
+                    SurfaceCapabilities(editorAvailable = true, richRenderingAvailable = true),
+                ),
+            )
+
+            val nextSlice = application.handle(
+                ReadingIntent.Navigate(windowId, NavigationDirection.NEXT),
+            ) as ReadingOutcome.Presented
+            assertEquals(SpineItemId("chapter-1"), nextSlice.presentation.slice.startInclusive.spineItemId)
+
+            val previousSlice = application.handle(
+                ReadingIntent.Navigate(windowId, NavigationDirection.PREVIOUS),
+            ) as ReadingOutcome.Presented
+            assertEquals(SpineItemId("chapter-1"), previousSlice.presentation.slice.startInclusive.spineItemId)
+            assertTrue(
+                "Previous Completion content reopened at its top instead of continuing upward from the bottom",
+                previousSlice.presentation.slice.initialViewportFraction > 0.9,
+            )
+        }
+    }
+
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 

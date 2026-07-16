@@ -208,6 +208,28 @@ class SurfaceCoordinatorEngineTest : BasePlatformTestCase() {
         assertEquals(listOf("invalidate", "clear", "model", "show"), events)
     }
 
+    fun testRepeatedBoundaryNavigationRunsOnlyForThePresentationThatQueuedIt() {
+        val expected = presentation(ReadingSurface.COMPLETION_POPUP)
+        val replacement = expected.copy(slice = expected.slice.copy(plainText = "replacement"))
+        var current: WindowPresentation? = expected
+        var navigations = 0
+        val queuedNavigation = {
+            navigateIfCurrentPresentation(
+                expected = expected,
+                current = { current },
+            ) {
+                navigations += 1
+                current = replacement
+            }
+        }
+
+        queuedNavigation()
+        queuedNavigation()
+
+        assertEquals("Repeated boundary keys advanced more than one model slice", 1, navigations)
+        assertSame(replacement, current)
+    }
+
     private fun epoch(context: SurfaceContext): SurfaceEpoch = SurfaceEpoch(0, context.windowId, 0)
 
     private fun applicationState(

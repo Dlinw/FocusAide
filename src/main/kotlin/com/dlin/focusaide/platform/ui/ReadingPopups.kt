@@ -67,8 +67,7 @@ internal object ReadingPopups {
             initialFraction = presentation.slice.initialViewportFraction,
             onViewportChanged = onViewportChanged,
         )
-        val keyHandler = DocumentationPopupKeyHandler(
-            viewport = viewport,
+        val keyHandler = ReadingPopupKeyHandler(
             invokeAction = { actionId, event -> invokeAction(context, actionId, event) },
         )
         val popup = JBPopupFactory.getInstance()
@@ -85,6 +84,7 @@ internal object ReadingPopups {
             .setCancelOnOtherWindowOpen(true)
             .setCancelOnWindowDeactivation(true)
             .createPopup()
+        popup.installPageScroller(presentation, viewport)
         installYieldListeners(context, popup)
         ApplicationManager.getApplication().messageBus.connect(popup).subscribe(
             LafManagerListener.TOPIC,
@@ -109,20 +109,43 @@ internal object ReadingPopups {
             horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
             preferredSize = Dimension(COMPLETION_POPUP_WIDTH, list.preferredScrollableViewportSize.height)
         }
+        val viewport = DocumentationViewport(
+            scrollPane = scrollPane,
+            initialFraction = presentation.slice.initialViewportFraction,
+            onViewportChanged = {},
+        )
+        val keyHandler = ReadingPopupKeyHandler(
+            invokeAction = { actionId, event -> invokeAction(context, actionId, event) },
+        )
         val popup = JBPopupFactory.getInstance()
             .createComponentPopupBuilder(scrollPane, list)
             .setFocusable(false)
             .setRequestFocus(false)
-            .setKeyEventHandler { event -> forwardReaderShortcut(context, event, READER_ACTION_IDS) }
+            .setKeyEventHandler(keyHandler::handle)
             .setCancelKeyEnabled(true)
             .setCancelOnClickOutside(true)
             .setCancelOnOtherWindowOpen(true)
             .setCancelOnWindowDeactivation(true)
             .createPopup()
+        popup.installPageScroller(presentation, viewport)
         installYieldListeners(context, popup)
-        popup.notifyWhenClosed(onClosed)
+        popup.notifyWhenClosed {
+            viewport.close()
+            onClosed()
+        }
         popup.showInBestPositionFor(editor)
+        viewport.restore()
         return popup
+    }
+
+    internal fun scrollPage(
+        popup: JBPopup,
+        presentation: WindowPresentation,
+        direction: NavigationDirection,
+    ): PageScrollResult? {
+        val state = popup.content.getClientProperty(PAGE_SCROLLER_PROPERTY) as? PopupPageState ?: return null
+        if (state.presentation !== presentation) return null
+        return state.scroller.scrollPage(direction)
     }
 
     internal fun completionList(text: String): JBList<String> {
@@ -323,28 +346,25 @@ internal object ReadingPopups {
             action,
             event,
             context.editor?.contentComponent,
-            "FocusAide.DocumentationPopup",
+            "FocusAide.ReadingPopup",
             true,
         )
         return true
     }
 
-    private fun forwardReaderShortcut(
-        context: SurfaceContext,
-        event: KeyEvent,
-        actionIds: List<String>,
-    ): Boolean {
-        if (event.id != KeyEvent.KEY_PRESSED || event.isConsumed) return false
-        val actionId = actionIds.firstOrNull { KeymapUtil.isEventForAction(event, it) } ?: return false
-        return invokeAction(context, actionId, event)
+    private fun JBPopup.installPageScroller(
+        presentation: WindowPresentation,
+        scroller: PopupPageScroller,
+    ) {
+        content.putClientProperty(PAGE_SCROLLER_PROPERTY, PopupPageState(presentation, scroller))
     }
 
-    private val READER_ACTION_IDS = listOf(
-        TOGGLE_READER_ACTION_ID,
-        CYCLE_SURFACE_ACTION_ID,
-        PREVIOUS_PAGE_ACTION_ID,
-        NEXT_PAGE_ACTION_ID,
+    private data class PopupPageState(
+        val presentation: WindowPresentation,
+        val scroller: PopupPageScroller,
     )
+
+    private const val PAGE_SCROLLER_PROPERTY = "FocusAide.PopupPageScroller"
 }
 
 private class DocumentationHtmlPane : JEditorPane("text/html", "") {
@@ -355,44 +375,28 @@ private class DocumentationHtmlPane : JEditorPane("text/html", "") {
     override fun getMinimumSize(): Dimension = super.getMinimumSize().apply { width = 0 }
 }
 
-internal class DocumentationPopupKeyHandler(
-    private val viewport: DocumentationViewport,
+internal class ReadingPopupKeyHandler(
     private val isEventForAction: (KeyEvent, String) -> Boolean = KeymapUtil::isEventForAction,
     private val invokeAction: (String, KeyEvent) -> Boolean,
 ) {
     fun handle(event: KeyEvent): Boolean {
         if (event.id != KeyEvent.KEY_PRESSED || event.isConsumed) return false
-        return when {
-            isEventForAction(event, PREVIOUS_PAGE_ACTION_ID) -> handlePage(
-                NavigationDirection.PREVIOUS,
-                PREVIOUS_PAGE_ACTION_ID,
-                event,
-            )
-            isEventForAction(event, NEXT_PAGE_ACTION_ID) -> handlePage(
-                NavigationDirection.NEXT,
-                NEXT_PAGE_ACTION_ID,
-                event,
-            )
-            else -> DOCUMENTATION_FORWARD_ACTION_IDS.firstOrNull { isEventForAction(event, it) }
-                ?.let { invokeAction(it, event) }
-                ?: false
-        }
+        val actionId = READER_ACTION_IDS.firstOrNull { isEventForAction(event, it) } ?: return false
+        return invokeAction(actionId, event)
     }
-
-    private fun handlePage(direction: NavigationDirection, actionId: String, event: KeyEvent): Boolean =
-        when (viewport.scrollPage(direction)) {
-            PageScrollResult.SCROLLED,
-            PageScrollResult.NOT_READY,
-            -> true
-            PageScrollResult.BOUNDARY -> invokeAction(actionId, event)
-        }
 
     private companion object {
-        val DOCUMENTATION_FORWARD_ACTION_IDS = listOf(
+        val READER_ACTION_IDS = listOf(
             TOGGLE_READER_ACTION_ID,
             CYCLE_SURFACE_ACTION_ID,
+            PREVIOUS_PAGE_ACTION_ID,
+            NEXT_PAGE_ACTION_ID,
         )
     }
+}
+
+internal fun interface PopupPageScroller {
+    fun scrollPage(direction: NavigationDirection): PageScrollResult
 }
 
 internal class DocumentationViewport(
@@ -400,15 +404,24 @@ internal class DocumentationViewport(
     initialFraction: Double,
     private val onViewportChanged: (Double) -> Unit,
     private val schedule: (() -> Unit) -> Unit = { task -> SwingUtilities.invokeLater { task() } },
-) {
+    nowNanos: () -> Long = System::nanoTime,
+    layoutSettleNanos: Long = POPUP_LAYOUT_SETTLE_NANOS,
+    layoutGeometryReady: (() -> Boolean)? = null,
+) : PopupPageScroller {
     private val scrollBar = scrollPane.verticalScrollBar
+    private val layoutReadiness = ScrollLayoutReadiness(
+        scrollPane = scrollPane,
+        schedule = schedule,
+        nowNanos = nowNanos,
+        settleNanos = layoutSettleNanos,
+        geometryReady = layoutGeometryReady,
+    )
     private var fraction = initialFraction.coerceViewportFraction()
     private var userScrolled = false
     private var closed = false
     private var restoring = true
     private var restoreRevision = 0L
     private var restorePassScheduled = false
-    private var layoutReady = false
     private var publishScheduled = false
     private val wheelListener = MouseWheelListener(::wheelMoved)
     private val scrollBarMouseListener = object : MouseAdapter() {
@@ -434,15 +447,17 @@ internal class DocumentationViewport(
         restore(fraction)
     }
 
-    fun scrollPage(direction: NavigationDirection): PageScrollResult {
+    override fun scrollPage(direction: NavigationDirection): PageScrollResult {
         if (closed) return PageScrollResult.NOT_READY
         val sign = if (direction == NavigationDirection.PREVIOUS) -1 else 1
         val unit = scrollBar.getUnitIncrement(sign).coerceAtLeast(JBUI.scale(16))
         val distance = (scrollBar.visibleAmount - unit).coerceAtLeast(unit)
         val maximumValue = (scrollBar.maximum - scrollBar.visibleAmount).coerceAtLeast(scrollBar.minimum)
-        if (maximumValue <= scrollBar.minimum && !layoutReady) return PageScrollResult.NOT_READY
+        if (maximumValue <= scrollBar.minimum && !layoutReadiness.isReady) return PageScrollResult.NOT_READY
         val target = (scrollBar.value + sign * distance).coerceIn(scrollBar.minimum, maximumValue)
-        if (target == scrollBar.value) return PageScrollResult.BOUNDARY
+        if (target == scrollBar.value) {
+            return if (layoutReadiness.isReady) PageScrollResult.BOUNDARY else PageScrollResult.NOT_READY
+        }
         beginUserScroll()
         scrollBar.value = target
         publishCurrentFraction()
@@ -464,6 +479,7 @@ internal class DocumentationViewport(
         scrollPane.removeMouseWheelListener(wheelListener)
         scrollBar.removeMouseListener(scrollBarMouseListener)
         scrollBar.model.removeChangeListener(scrollModelListener)
+        layoutReadiness.close()
         return currentFraction().takeIf { userScrolled }
     }
 
@@ -496,7 +512,7 @@ internal class DocumentationViewport(
         if (closed) return
         fraction = target.coerceViewportFraction()
         restoring = true
-        layoutReady = false
+        layoutReadiness.reset()
         val revision = ++restoreRevision
         requestRestorePass(revision)
     }
@@ -512,11 +528,101 @@ internal class DocumentationViewport(
                 return@restore
             }
             scrollBar.setViewportFraction(fraction)
-            layoutReady = true
         }
     }
 
 }
+
+private class ScrollLayoutReadiness(
+    private val scrollPane: JBScrollPane,
+    private val schedule: (() -> Unit) -> Unit,
+    private val nowNanos: () -> Long,
+    private val settleNanos: Long,
+    private val geometryReady: (() -> Boolean)?,
+) {
+    init {
+        require(settleNanos >= 0)
+    }
+
+    private val scrollBar = scrollPane.verticalScrollBar
+    private var closed = false
+    private var revision = 0L
+    private var passScheduled = false
+    private var observedSignature: LayoutSignature? = null
+    private var settledAtNanos: Long? = null
+    private val layoutListener = ChangeListener {
+        if (!closed && signature() != observedSignature) reset()
+    }
+
+    init {
+        scrollBar.model.addChangeListener(layoutListener)
+        scrollPane.viewport.addChangeListener(layoutListener)
+    }
+
+    val isReady: Boolean
+        get() = settledAtNanos?.let { settledAt -> nowNanos() - settledAt >= settleNanos } == true
+
+    fun reset() {
+        if (closed) return
+        settledAtNanos = null
+        observedSignature = null
+        val currentRevision = ++revision
+        requestPass(currentRevision)
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        revision += 1
+        scrollBar.model.removeChangeListener(layoutListener)
+        scrollPane.viewport.removeChangeListener(layoutListener)
+    }
+
+    private fun requestPass(requestedRevision: Long) {
+        if (passScheduled || closed) return
+        passScheduled = true
+        schedule settle@{
+            passScheduled = false
+            if (closed) return@settle
+            if (requestedRevision != revision) {
+                requestPass(revision)
+                return@settle
+            }
+            val current = signature()
+            if (current == observedSignature) {
+                settledAtNanos = if (geometryReady?.invoke() ?: current.isLaidOut) nowNanos() else null
+            } else {
+                observedSignature = current
+                requestPass(requestedRevision)
+            }
+        }
+    }
+
+    private fun signature(): LayoutSignature = LayoutSignature(
+        minimum = scrollBar.minimum,
+        maximum = scrollBar.maximum,
+        visibleAmount = scrollBar.visibleAmount,
+        viewportWidth = scrollPane.viewport.extentSize.width,
+        viewportHeight = scrollPane.viewport.extentSize.height,
+        viewWidth = scrollPane.viewport.view?.preferredSize?.width ?: 0,
+        viewHeight = scrollPane.viewport.view?.preferredSize?.height ?: 0,
+    )
+
+    private data class LayoutSignature(
+        val minimum: Int,
+        val maximum: Int,
+        val visibleAmount: Int,
+        val viewportWidth: Int,
+        val viewportHeight: Int,
+        val viewWidth: Int,
+        val viewHeight: Int,
+    ) {
+        val isLaidOut: Boolean
+            get() = viewportWidth > 0 && viewportHeight > 0 && viewWidth > 0 && viewHeight > 0
+    }
+}
+
+private const val POPUP_LAYOUT_SETTLE_NANOS = 100_000_000L
 
 private fun javax.swing.JScrollBar.viewportFraction(fallback: Double): Double {
     val scrollable = maximum - minimum - visibleAmount

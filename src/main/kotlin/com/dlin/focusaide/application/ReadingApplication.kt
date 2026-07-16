@@ -325,7 +325,15 @@ class ReadingApplication private constructor(
         val refreshed = currentState.presentations.mapValues { (_, presentation) ->
             val slice = document.sliceFrom(newLocator, presentation.actualSurface)
                 ?: presentation.slice
-            presentation.copy(slice = slice)
+            val positionedSlice = if (
+                intent.direction == NavigationDirection.PREVIOUS &&
+                presentation.actualSurface == ReadingSurface.COMPLETION_POPUP
+            ) {
+                slice.copy(initialViewportFraction = 1.0)
+            } else {
+                slice
+            }
+            presentation.copy(slice = positionedSlice)
         }
         currentState = currentState.copy(
             session = updatedSession,

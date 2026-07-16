@@ -176,26 +176,53 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
     }
 
     fun navigateAsync(project: Project, direction: NavigationDirection) {
-        if (scrollToolWindowPage(project, direction)) return
+        if (scrollVisibleSurfacePage(project, direction)) return
         navigateModelAsync(project, direction)
     }
 
-    private fun navigateModelAsync(project: Project, direction: NavigationDirection) {
+    private fun navigateModelAsync(
+        project: Project,
+        direction: NavigationDirection,
+        expectedPresentation: WindowPresentation? = null,
+        expectedEpoch: SurfaceEpoch? = null,
+    ) {
         cancelAllPendingViewports()
         val context = context(project)
-        val epoch = visibilityBarrier.capture(context.windowId)
+        val epoch = expectedEpoch ?: visibilityBarrier.capture(context.windowId)
+        if (epoch.windowId != context.windowId) return
         executeOperation {
             if (!canRun(context, epoch)) return@executeOperation
-            guardedOutcome(context, epoch) { engine.navigate(context, direction, epoch) }
+            navigateIfCurrentPresentation(
+                expected = expectedPresentation,
+                current = { activeState()?.presentations?.get(context.windowId) },
+            ) {
+                guardedOutcome(context, epoch) { engine.navigate(context, direction, epoch) }
+            }
         }
     }
 
-    private fun scrollToolWindowPage(project: Project, direction: NavigationDirection): Boolean {
+    private fun scrollVisibleSurfacePage(project: Project, direction: NavigationDirection): Boolean {
         if (disposed.get() || project.isDisposed) return false
         val windowId = windowId(project)
         val presentation = activeState()?.presentations?.get(windowId)
-            ?.takeIf { it.actualSurface == ReadingSurface.TOOL_WINDOW }
             ?: return false
+        return when (presentation.actualSurface) {
+            ReadingSurface.TOOL_WINDOW -> scrollToolWindowPage(project, direction, presentation)
+            ReadingSurface.DOCUMENTATION_POPUP,
+            ReadingSurface.COMPLETION_POPUP,
+            -> scrollPopupPage(project, direction, presentation)
+            ReadingSurface.COMMENT_INLAY,
+            ReadingSurface.STATUS_BAR,
+            -> false
+        }
+    }
+
+    private fun scrollToolWindowPage(
+        project: Project,
+        direction: NavigationDirection,
+        presentation: WindowPresentation,
+    ): Boolean {
+        val windowId = presentation.windowId
         val surface = toolWindowSurfaces[windowId] ?: return false
         val epoch = visibilityBarrier.capture(windowId)
         UIUtil.invokeLaterIfNeeded {
@@ -213,8 +240,31 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
                     activeState()?.presentations?.get(windowId) === presentation &&
                     visibilityBarrier.isCurrent(epoch)
                 ) {
-                    navigateModelAsync(project, direction)
+                    navigateModelAsync(project, direction, presentation, epoch)
                 }
+            }
+        }
+        return true
+    }
+
+    private fun scrollPopupPage(
+        project: Project,
+        direction: NavigationDirection,
+        presentation: WindowPresentation,
+    ): Boolean {
+        val windowId = presentation.windowId
+        val popup = popups[windowId] ?: return true
+        val epoch = visibilityBarrier.capture(windowId)
+        UIUtil.invokeLaterIfNeeded {
+            if (
+                popups[windowId] !== popup ||
+                activeState()?.presentations?.get(windowId) !== presentation ||
+                !visibilityBarrier.isCurrent(epoch)
+            ) {
+                return@invokeLaterIfNeeded
+            }
+            if (ReadingPopups.scrollPage(popup, presentation, direction) == PageScrollResult.BOUNDARY) {
+                navigateModelAsync(project, direction, presentation, epoch)
             }
         }
         return true
@@ -991,3 +1041,13 @@ private class DocumentationPopupSession(
 }
 
 private fun windowId(project: Project): WindowId = WindowId("project:${project.locationHash}")
+
+internal fun navigateIfCurrentPresentation(
+    expected: WindowPresentation?,
+    current: () -> WindowPresentation?,
+    navigate: () -> Unit,
+): Boolean {
+    if (expected != null && current() !== expected) return false
+    navigate()
+    return true
+}
