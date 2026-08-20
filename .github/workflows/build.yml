@@ -31,7 +31,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
       - uses: gradle/actions/setup-gradle@v6
       - name: Test and validate project configuration
         run: ${{ matrix.gradle }} test verifyPluginProjectConfiguration
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
       - uses: gradle/actions/setup-gradle@v6
       - name: Build and run Plugin Verifier
         run: ./gradlew buildPlugin verifyPlugin
@@ -80,7 +80,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
       - uses: actions/download-artifact@v7
         with:
           name: FocusAide-plugin

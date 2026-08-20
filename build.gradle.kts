@@ -1,3 +1,4 @@
+import org.gradle.api.tasks.compile.JavaCompile
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
@@ -20,14 +21,15 @@ dependencies {
 
     intellijPlatform {
         localIdePath.orNull?.let(::local)
-            ?: intellijIdea("2026.1.4")
+            ?: intellijIdea("2026.2")
+        bundledPlugin("com.intellij.modules.jcef")
         testFramework(TestFrameworkType.Platform)
         pluginVerifier()
     }
 }
 
 kotlin {
-    jvmToolchain(21)
+    jvmToolchain(25)
     compilerOptions {
         jvmDefault.set(JvmDefaultMode.NO_COMPATIBILITY)
     }
@@ -36,7 +38,7 @@ kotlin {
 intellijPlatform {
     pluginConfiguration {
         ideaVersion {
-            sinceBuild = "261"
+            sinceBuild = "262"
         }
     }
     pluginVerification {
@@ -44,13 +46,18 @@ intellijPlatform {
             if (localIdePath.isPresent) {
                 local(localIdePath)
             } else {
-                create(IntelliJPlatformType.IntellijIdea, "2026.1.4")
+                create(IntelliJPlatformType.IntellijIdea, "2026.2")
             }
         }
     }
 }
 
 tasks {
+    withType<JavaCompile> {
+        sourceCompatibility = "25"
+        targetCompatibility = "25"
+    }
+
     jar {
         from(rootProject.file("LICENSE")) {
             into("META-INF")

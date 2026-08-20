@@ -37,7 +37,7 @@ FocusAide 设置页会显示当前 Keymap 中实际生效的快捷键，并可�
 3. 打开 FocusAide Tool Window，导入一个或多个 `.epub` / `.txt` 文件并选择书籍。
 4. 使用工具窗口或专用 action 开始阅读。
 
-优先支持 IntelliJ IDEA 2026.1.x（build 261.*），并已在 IntelliJ IDEA 2026.1.4（IU-261.26222.65）完成编译与自动化测试。构建使用 JDK 21；Kotlin Gradle 插件 2.3.10 由 Gradle 自动管理。开发验证命令：
+优先支持 IntelliJ IDEA 2026.2.x（build 262.*），并已在 IntelliJ IDEA 2026.2（IU-262.8665.258）完成编译与自动化测试。构建使用 JDK 25；Kotlin Gradle 插件 2.3.10 由 Gradle 自动管理。开发验证命令：
 
 ```bash
 ./gradlew test verifyPluginProjectConfiguration buildPlugin verifyPlugin
@@ -53,6 +53,6 @@ FocusAide 没有账号、云同步、遥测、分析或插件自行发起的更�
 
 ## 支持范围
 
-首个版本只承诺 IntelliJ IDEA 2026.1.x（build 261.*），支持 macOS、Windows 和 Linux。固定版式 EPUB、DRM、脚本、多媒体、PDF/MOBI/DOCX、笔记高亮、全文搜索和自动翻页不在支持范围内。
+当前开发版本只承诺 IntelliJ IDEA 2026.2.x（build 262.*），支持 macOS、Windows 和 Linux。固定版式 EPUB、DRM、脚本、多媒体、PDF/MOBI/DOCX、笔记高亮、全文搜索和自动翻页不在支持范围内。
 
 本项目采用 [Apache License 2.0](LICENSE)。
