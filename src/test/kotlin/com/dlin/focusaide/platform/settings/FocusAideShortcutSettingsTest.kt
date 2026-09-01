@@ -19,6 +19,7 @@ class FocusAideShortcutSettingsTest : BasePlatformTestCase() {
                 "FocusAide.ShowDocumentation",
                 "FocusAide.ShowCompletion",
                 "FocusAide.ShowComment",
+                "FocusAide.ShowDispersedComments",
                 "FocusAide.ShowStatus",
             ),
             FocusAideShortcutSettings.displayedActions().mapTo(linkedSetOf()) { it.actionId },

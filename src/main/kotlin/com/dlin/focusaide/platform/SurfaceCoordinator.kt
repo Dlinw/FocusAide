@@ -12,7 +12,9 @@ import com.dlin.focusaide.domain.ReadingSurface
 import com.dlin.focusaide.domain.SpineItemId
 import com.dlin.focusaide.platform.settings.FocusAideSettings
 import com.dlin.focusaide.platform.ui.CommentInlayPresentation
+import com.dlin.focusaide.platform.ui.DispersedCommentsPresentation
 import com.dlin.focusaide.platform.ui.ReadingPopups
+import com.dlin.focusaide.platform.actions.ToggleReaderFeedback
 import com.dlin.focusaide.platform.ui.status.FocusAideStatusBarWidget
 import com.dlin.focusaide.platform.ui.toolwindow.locatorAtViewport
 import com.intellij.openapi.Disposable
@@ -57,6 +59,7 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
     private val popups = ConcurrentHashMap<WindowId, JBPopup>()
     private val pendingDocumentationCloses = ConcurrentHashMap<WindowId, PendingDocumentationClose>()
     private val inlays = ConcurrentHashMap<WindowId, CommentInlayPresentation>()
+    private val dispersedInlays = ConcurrentHashMap<WindowId, DispersedCommentsPresentation>()
     private val suppressedPopupClosures = Collections.newSetFromMap(ConcurrentHashMap<JBPopup, Boolean>())
     private val suppressedToolWindowClosures = Collections.newSetFromMap(ConcurrentHashMap<WindowId, Boolean>())
     private val registeredProjects = Collections.newSetFromMap(ConcurrentHashMap<Project, Boolean>())
@@ -212,6 +215,7 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
             ReadingSurface.COMPLETION_POPUP,
             -> scrollPopupPage(project, direction, presentation)
             ReadingSurface.COMMENT_INLAY,
+            ReadingSurface.DISPERSED_COMMENTS,
             ReadingSurface.STATUS_BAR,
             -> false
         }
@@ -526,7 +530,8 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
                 ?.takeIf { !visibilityBarrier.isCurrent(epoch) }
                 ?.let { hideVisuals(it, hideToolWindow = true) }
             val registered = (
-                contexts.keys + toolWindowSurfaces.keys + statusWidgets.keys + popups.keys + inlays.keys
+                contexts.keys + toolWindowSurfaces.keys + statusWidgets.keys + popups.keys + inlays.keys +
+                    dispersedInlays.keys
                 ).toSet()
             (registered - byWindow.keys - setOfNotNull(excludedWindowId)).forEach {
                 hideVisuals(it, hideToolWindow = true)
@@ -574,6 +579,7 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
             popups.clear()
             pendingDocumentationCloses.clear()
             inlays.clear()
+            dispersedInlays.clear()
             suppressedPopupClosures.clear()
             suppressedToolWindowClosures.clear()
             registeredProjects.clear()
@@ -592,6 +598,11 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
             (previous.project !== current.project || previous.editor !== current.editor)
         ) {
             visibilityBarrier.invalidate(current.windowId)
+            val stalePresentation = activeState()?.presentations?.get(current.windowId)
+            if (stalePresentation?.actualSurface?.requiresEditor == true) {
+                UIUtil.invokeLaterIfNeeded { hideVisuals(current.windowId, hideToolWindow = false) }
+                dismissModelAsync(current.windowId, stalePresentation)
+            }
         }
         return current
     }
@@ -644,6 +655,7 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
             ReadingSurface.DOCUMENTATION_POPUP -> showDocumentation(context, presentation, epoch)
             ReadingSurface.COMPLETION_POPUP -> showCompletion(context, presentation)
             ReadingSurface.COMMENT_INLAY -> showComment(context, presentation)
+            ReadingSurface.DISPERSED_COMMENTS -> showDispersedComments(context, presentation)
             ReadingSurface.STATUS_BAR -> statusWidgets[context.windowId]?.showText(presentation.slice.plainText)
         }
     }
@@ -694,6 +706,54 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
                         ReadingIntent.LimitVisibleSlice(context.windowId, shown.visibleCodePoints),
                     )
                 }
+            }
+        }
+    }
+
+    private fun showDispersedComments(context: SurfaceContext, presentation: WindowPresentation) {
+        dispersedInlays.entries.toList().forEach { (windowId, existing) ->
+            if (dispersedInlays.remove(windowId, existing)) existing.dispose()
+        }
+        var created: DispersedCommentsPresentation? = null
+        when (
+            val result = DispersedCommentsPresentation.show(
+                context = context,
+                presentation = presentation,
+                densityPercent = settings.dispersedCommentDensityPercent,
+                distribution = settings.dispersedCommentDistribution,
+                onMeasured = { endExclusive, previousPageStart ->
+                    executeOperation {
+                        val current = activeState()?.presentations?.get(context.windowId) ?: return@executeOperation
+                        if (
+                            current.actualSurface == ReadingSurface.DISPERSED_COMMENTS &&
+                            current.slice.startInclusive == presentation.slice.startInclusive
+                        ) {
+                            application.handle(
+                                ReadingIntent.UpdateDynamicSlice(context.windowId, endExclusive, previousPageStart),
+                            )
+                        }
+                    }
+                },
+                onDismiss = {
+                    if (dispersedInlays.remove(context.windowId, created)) {
+                        created?.dispose()
+                        visibilityBarrier.invalidate(context.windowId)
+                        dismissModelAsync(context.windowId)
+                    }
+                },
+            )
+        ) {
+            is DispersedCommentsPresentation.ShowResult.Shown -> {
+                created = result.presentation
+                dispersedInlays[context.windowId] = result.presentation
+            }
+            is DispersedCommentsPresentation.ShowResult.Rejected -> {
+                visibilityBarrier.invalidate(context.windowId)
+                dismissModelAsync(context.windowId, presentation)
+                ToggleReaderFeedback().report(
+                    context.project,
+                    ReadingOutcome.Rejected("dispersed-comments-unavailable", result.message),
+                )
             }
         }
     }
@@ -985,7 +1045,8 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
 
     private fun hideAllVisualsNow() {
         val ids = (
-            contexts.keys + toolWindowSurfaces.keys + statusWidgets.keys + popups.keys + inlays.keys
+            contexts.keys + toolWindowSurfaces.keys + statusWidgets.keys + popups.keys + inlays.keys +
+                dispersedInlays.keys
             ).toSet()
         ids.forEach { hideVisuals(it, hideToolWindow = true) }
         ProjectManager.getInstance().openProjects.forEach { project ->
@@ -999,6 +1060,7 @@ internal class SurfaceCoordinator : Disposable, SurfacePresentationHost {
             if (!popup.isDisposed) popup.cancel()
         }
         inlays.remove(windowId)?.dispose()
+        dispersedInlays.remove(windowId)?.dispose()
         statusWidgets[windowId]?.clear()
         toolWindowSurfaces[windowId]?.clear()
         if (hideToolWindow) {

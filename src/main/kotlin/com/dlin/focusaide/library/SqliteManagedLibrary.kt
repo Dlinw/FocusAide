@@ -14,6 +14,7 @@ import com.dlin.focusaide.domain.TocEntry
 import com.dlin.focusaide.publication.ImportedPublication
 import com.dlin.focusaide.publication.EpubArchive
 import com.dlin.focusaide.publication.PublicationHtmlSanitizer
+import com.dlin.focusaide.publication.PublicationContentExtractor
 import com.dlin.focusaide.publication.PublicationImportException
 import com.dlin.focusaide.publication.PublicationImportLimits
 import com.dlin.focusaide.publication.PublicationImporter
@@ -303,6 +304,15 @@ class SqliteManagedLibrary private constructor(
             } else {
                 null
             },
+            structuredContentLoader = if (book.format == BookFormat.EPUB) {
+                { item ->
+                    val html = item.sanitizedHtml.takeIf { it.value.isNotBlank() }
+                        ?: loadRichHtml(book, item, spineTargets)
+                    html?.let { PublicationContentExtractor.extract(item, it.value) }.orEmpty()
+                }
+            } else {
+                null
+            },
         ).also { document ->
             documentCache[bookId] = document
             while (documentCache.size > MAX_DOCUMENT_CACHE_ENTRIES) {
@@ -345,7 +355,7 @@ class SqliteManagedLibrary private constructor(
         val database = existingStorage() ?: return null
         database.prepareStatement(
             """
-            SELECT spine_item_id, normalized_code_point_offset, locator_version
+            SELECT spine_item_id, normalized_code_point_offset, content_ordinal, locator_version
             FROM progress
             WHERE book_id = ?
             """.trimIndent(),
@@ -356,6 +366,7 @@ class SqliteManagedLibrary private constructor(
                 return ReadingLocator(
                     spineItemId = SpineItemId(result.getString("spine_item_id")),
                     normalizedCodePointOffset = result.getLong("normalized_code_point_offset"),
+                    contentOrdinal = result.getInt("content_ordinal"),
                     locatorVersion = result.getInt("locator_version"),
                 )
             }
@@ -408,11 +419,13 @@ class SqliteManagedLibrary private constructor(
             database.prepareStatement(
                 """
                 INSERT INTO progress(
-                    book_id, spine_item_id, normalized_code_point_offset, locator_version, updated_at
-                ) VALUES (?, ?, ?, ?, ?)
+                    book_id, spine_item_id, normalized_code_point_offset, content_ordinal,
+                    locator_version, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(book_id) DO UPDATE SET
                     spine_item_id = excluded.spine_item_id,
                     normalized_code_point_offset = excluded.normalized_code_point_offset,
+                    content_ordinal = excluded.content_ordinal,
                     locator_version = excluded.locator_version,
                     updated_at = excluded.updated_at
                 """.trimIndent(),
@@ -420,8 +433,9 @@ class SqliteManagedLibrary private constructor(
                 statement.setString(1, bookId.value)
                 statement.setString(2, locator.spineItemId.value)
                 statement.setLong(3, locator.normalizedCodePointOffset)
-                statement.setInt(4, locator.locatorVersion)
-                statement.setLong(5, System.currentTimeMillis())
+                statement.setInt(4, locator.contentOrdinal)
+                statement.setInt(5, locator.locatorVersion)
+                statement.setLong(6, System.currentTimeMillis())
                 statement.executeUpdate()
             }
         }
@@ -612,6 +626,7 @@ class SqliteManagedLibrary private constructor(
                     1 -> createSchemaVersionOne(database)
                     2 -> createSchemaVersionTwo(database)
                     3 -> createSchemaVersionThree(database)
+                    4 -> createSchemaVersionFour(database)
                     else -> error("Missing migration for schema version $targetVersion")
                 }
                 database.createStatement().use { it.execute("PRAGMA user_version = $targetVersion") }
@@ -768,6 +783,17 @@ class SqliteManagedLibrary private constructor(
                 """.trimIndent(),
             )
             statement.execute("DROP TABLE import_records_v2")
+        }
+    }
+
+    private fun createSchemaVersionFour(database: Connection) {
+        database.createStatement().use { statement ->
+            if (!database.hasColumn("progress", "content_ordinal")) {
+                statement.execute(
+                    "ALTER TABLE progress ADD COLUMN content_ordinal INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+            statement.execute("UPDATE progress SET locator_version = 2 WHERE locator_version < 2")
         }
     }
 
@@ -1329,7 +1355,7 @@ private fun SQLException.isConstraintViolation(): Boolean =
     errorCode == 19 || message?.contains("constraint", ignoreCase = true) == true
 
 internal const val SQLITE_LIBRARY_DATABASE_FILE_NAME = "library.db"
-internal const val SQLITE_LIBRARY_SCHEMA_VERSION = 3
+internal const val SQLITE_LIBRARY_SCHEMA_VERSION = 4
 private const val BUSY_TIMEOUT_MILLIS = 5_000
 private const val MAX_MIGRATION_BACKUPS = 3
 private const val MAX_RENDERED_CHAPTER_SOURCE_BYTES = 64L * 1024 * 1024

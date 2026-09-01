@@ -10,7 +10,8 @@
     <change-notes><![CDATA[
         <ul>
             <li>Initial release with managed EPUB 2/3 and TXT reading.</li>
-            <li>Five opt-in IDEA reading surfaces with local progress persistence.</li>
+            <li>Six opt-in IDEA reading surfaces with local progress persistence.</li>
+            <li>Dispersed Comments renders EPUB text and safe image controls as read-only editor block inlays.</li>
             <li>Offline EPUB sanitization and a configurable local data directory.</li>
         </ul>
     ]]></change-notes>
@@ -77,6 +78,7 @@
             <action id="FocusAide.ShowDocumentation" class="com.dlin.focusaide.platform.actions.ShowDocumentationAction"/>
             <action id="FocusAide.ShowCompletion" class="com.dlin.focusaide.platform.actions.ShowCompletionAction"/>
             <action id="FocusAide.ShowComment" class="com.dlin.focusaide.platform.actions.ShowCommentAction"/>
+            <action id="FocusAide.ShowDispersedComments" class="com.dlin.focusaide.platform.actions.ShowDispersedCommentsAction"/>
             <action id="FocusAide.ShowStatus" class="com.dlin.focusaide.platform.actions.ShowStatusAction"/>
         </group>
     </actions>

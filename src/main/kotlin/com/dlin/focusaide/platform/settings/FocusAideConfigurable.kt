@@ -79,6 +79,22 @@ class FocusAideConfigurable : BoundConfigurable(FocusAideBundle.message("setting
                 .comment(FocusAideBundle.message("settings.toolWindowLineSpacing.comment"))
         }
 
+        group(FocusAideBundle.message("settings.dispersedComments")) {
+            row(FocusAideBundle.message("settings.dispersedComments.density")) {
+                spinner(10..100, 5)
+                    .bindIntValue(settings::dispersedCommentDensityPercent)
+                    .comment(FocusAideBundle.message("settings.dispersedComments.density.comment"))
+            }
+            row(FocusAideBundle.message("settings.dispersedComments.distribution")) {
+                comboBox(DispersedCommentDistribution.entries)
+                    .bindItem(
+                        { settings.dispersedCommentDistribution },
+                        { selected -> selected?.let { settings.dispersedCommentDistribution = it } },
+                    )
+                    .applyToComponent { renderer = DispersedDistributionRenderer() }
+            }
+        }
+
         group(FocusAideBundle.message("settings.shortcuts")) {
             FocusAideShortcutSettings.displayedActions().forEach { shortcut ->
                 row(shortcut.displayName) {
@@ -102,6 +118,14 @@ class FocusAideConfigurable : BoundConfigurable(FocusAideBundle.message("setting
     override fun disposeUIResources() {
         shortcutLabels.clear()
         super.disposeUIResources()
+    }
+
+    override fun apply() {
+        super.apply()
+        val settings = service<FocusAideSettings>()
+        com.intellij.openapi.project.ProjectManager.getInstance().openProjects.forEach { project ->
+            service<SurfaceCoordinator>().switchSurfaceIfVisibleAsync(project, settings.selectedSurface)
+        }
     }
 
     private fun refreshShortcutLabels() {
@@ -178,7 +202,25 @@ private class ReadingSurfaceRenderer : DefaultListCellRenderer() {
             ReadingSurface.DOCUMENTATION_POPUP -> FocusAideBundle.message("surface.documentation")
             ReadingSurface.COMPLETION_POPUP -> FocusAideBundle.message("surface.completion")
             ReadingSurface.COMMENT_INLAY -> FocusAideBundle.message("surface.comment")
+            ReadingSurface.DISPERSED_COMMENTS -> FocusAideBundle.message("surface.dispersedComments")
             ReadingSurface.STATUS_BAR -> FocusAideBundle.message("surface.status")
+            null -> ""
+        }
+    }
+}
+
+private class DispersedDistributionRenderer : DefaultListCellRenderer() {
+    override fun getListCellRendererComponent(
+        list: JList<*>?,
+        value: Any?,
+        index: Int,
+        isSelected: Boolean,
+        cellHasFocus: Boolean,
+    ): Component = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus).also {
+        text = when (value as? DispersedCommentDistribution) {
+            DispersedCommentDistribution.EVEN -> FocusAideBundle.message("settings.dispersedComments.even")
+            DispersedCommentDistribution.STABLE_RANDOM ->
+                FocusAideBundle.message("settings.dispersedComments.stableRandom")
             null -> ""
         }
     }

@@ -230,7 +230,7 @@ internal class PublicationHtmlSanitizer(
             warnings.addOnce("An unsupported or unsafe EPUB image was removed")
             return null.also { materializedImages[path] = null }
         }
-        val decodedPixels = image.width.toLong() * image.height
+        val decodedPixels = image.decodedPixels
         if (decodedPixels > limits.maximumEmbeddedImageTotalPixels - materializedImagePixels) {
             warnings.addOnce("Additional EPUB images were removed after the decoded-image budget was reached")
             return null.also { materializedImages[path] = null }
@@ -255,54 +255,37 @@ internal class PublicationHtmlSanitizer(
 
     private fun extractPlainText(body: Element): ExtractedText {
         val textBody = body.clone()
-        textBody.select("style").remove()
-        val originalText = textBody.wholeText()
-        val markerPrefix = generateSequence { "\uE000${UUID.randomUUID()}:" }
-            .first { it !in originalText }
-        val anchorNames = mutableMapOf<Int, List<String>>()
-        textBody.allElements
-            .filter { element ->
-                element.hasAttr("id") ||
-                    element.hasAttr("xml:id") ||
-                    (element.normalName() == "a" && element.hasAttr("name"))
+        preparePublicationTextBody(textBody)
+        val marked = normalizePublicationTextWithMarkers(textBody, "anchor") { markerFor ->
+            buildMap {
+                textBody.allElements
+                    .filter { element ->
+                        element.hasAttr("id") ||
+                            element.hasAttr("xml:id") ||
+                            (element.normalName() == "a" && element.hasAttr("name"))
+                    }
+                    .forEachIndexed { index, element ->
+                        val names = listOf(
+                            element.id(),
+                            element.attr("xml:id"),
+                            element.attr("name").takeIf { element.normalName() == "a" }.orEmpty(),
+                        )
+                            .map(String::trim)
+                            .filter(String::isNotBlank)
+                            .distinct()
+                        if (names.isNotEmpty()) {
+                            put(index, names)
+                            element.prependChild(TextNode(markerFor(index)))
+                        }
+                    }
             }
-            .forEachIndexed { index, element ->
-                val names = listOf(
-                    element.id(),
-                    element.attr("xml:id"),
-                    element.attr("name").takeIf { element.normalName() == "a" }.orEmpty(),
-                )
-                    .map(String::trim)
-                    .filter(String::isNotBlank)
-                    .distinct()
-                if (names.isNotEmpty()) {
-                    anchorNames[index] = names
-                    element.prependChild(TextNode("$markerPrefix$index$ANCHOR_MARKER_SUFFIX"))
-                }
-            }
-        textBody.select("br").forEach { it.before(TextNode("\n")) }
-        textBody.select(BLOCK_TEXT_ELEMENTS).forEach { block ->
-            block.before(TextNode("\n\n"))
-            block.after(TextNode("\n\n"))
         }
-        val marked = textBody.wholeText()
-        val withoutMarkers = StringBuilder(marked.length)
-        val markerOffsets = mutableMapOf<Int, Int>()
-        var consumed = 0
-        val markerPattern = Regex("${Regex.escape(markerPrefix)}(\\d+)${Regex.escape(ANCHOR_MARKER_SUFFIX)}")
-        markerPattern.findAll(marked).forEach { match ->
-            withoutMarkers.append(marked, consumed, match.range.first)
-            markerOffsets[match.groupValues[1].toInt()] = withoutMarkers.length
-            consumed = match.range.last + 1
-        }
-        withoutMarkers.append(marked, consumed, marked.length)
-        val normalized = normalizePlainText(withoutMarkers.toString(), markerOffsets)
         val anchors = buildMap {
-            normalized.codePointOffsets.forEach { (index, codePointOffset) ->
-                anchorNames[index].orEmpty().forEach { name -> putIfAbsent(name, codePointOffset) }
+            marked.normalized.codePointOffsets.forEach { (index, codePointOffset) ->
+                marked.metadata[index].orEmpty().forEach { name -> putIfAbsent(name, codePointOffset) }
             }
         }
-        return ExtractedText(normalized.text, anchors)
+        return ExtractedText(marked.normalized.text, anchors)
     }
 
     companion object {
@@ -330,14 +313,53 @@ internal class PublicationHtmlSanitizer(
             .preserveRelativeLinks(true)
 
         private const val MAX_STYLESHEET_BYTES = 1024L * 1024
-        private const val BLOCK_TEXT_ELEMENTS =
-            "address, article, aside, blockquote, dd, details, div, dl, dt, figcaption, figure, footer, " +
-                "h1, h2, h3, h4, h5, h6, header, hr, li, main, ol, p, pre, section, summary, table, tr, ul"
-        private const val ANCHOR_MARKER_SUFFIX = "\uE001"
     }
 }
 
-private fun normalizePlainText(
+internal fun preparePublicationTextBody(body: Element) {
+    body.select("style").remove()
+    body.select("br").forEach { it.before(TextNode("\n")) }
+    body.select(PUBLICATION_BLOCK_TEXT_ELEMENTS).forEach { block ->
+        block.before(TextNode("\n\n"))
+        block.after(TextNode("\n\n"))
+    }
+}
+
+private const val PUBLICATION_BLOCK_TEXT_ELEMENTS =
+    "address, article, aside, blockquote, dd, details, div, dl, dt, figcaption, figure, footer, " +
+        "h1, h2, h3, h4, h5, h6, header, hr, li, main, ol, p, pre, section, summary, table, tr, ul"
+
+internal fun <T> normalizePublicationTextWithMarkers(
+    body: Element,
+    markerNamespace: String,
+    installMarkers: ((Int) -> String) -> T,
+): MarkerNormalizedText<T> {
+    val originalText = body.wholeText()
+    val markerPrefix = generateSequence { "\uE000${UUID.randomUUID()}:$markerNamespace:" }
+        .first { it !in originalText }
+    val metadata = installMarkers { index -> "$markerPrefix$index$PUBLICATION_MARKER_SUFFIX" }
+    val marked = body.wholeText()
+    val withoutMarkers = StringBuilder(marked.length)
+    val markerOffsets = mutableMapOf<Int, Int>()
+    var consumed = 0
+    val markerPattern = Regex("${Regex.escape(markerPrefix)}(\\d+)${Regex.escape(PUBLICATION_MARKER_SUFFIX)}")
+    markerPattern.findAll(marked).forEach { match ->
+        withoutMarkers.append(marked, consumed, match.range.first)
+        markerOffsets[match.groupValues[1].toInt()] = withoutMarkers.length
+        consumed = match.range.last + 1
+    }
+    withoutMarkers.append(marked, consumed, marked.length)
+    return MarkerNormalizedText(normalizePlainText(withoutMarkers.toString(), markerOffsets), metadata)
+}
+
+internal data class MarkerNormalizedText<T>(
+    val normalized: NormalizedPlainText,
+    val metadata: T,
+)
+
+private const val PUBLICATION_MARKER_SUFFIX = "\uE001"
+
+internal fun normalizePlainText(
     raw: String,
     rawOffsets: Map<Int, Int>,
 ): NormalizedPlainText {
@@ -457,7 +479,7 @@ private data class ExtractedText(
     val anchors: Map<String, Long>,
 )
 
-private data class NormalizedPlainText(
+internal data class NormalizedPlainText(
     val text: String,
     val codePointOffsets: Map<Int, Long>,
 )
@@ -485,13 +507,18 @@ private class BoundaryOffsetRecorder(offsets: Map<Int, Int>) {
     }
 }
 
-private data class SafeRasterImage(val mediaType: String, val width: Int, val height: Int) {
+private data class SafeRasterImage(
+    val mediaType: String,
+    val width: Int,
+    val height: Int,
+    val decodedPixels: Long = width.toLong() * height,
+) {
     companion object {
         fun inspect(bytes: ByteArray, maximumPixels: Long): SafeRasterImage? {
             val image = inspectPng(bytes) ?: inspectGif(bytes, maximumPixels) ?: inspectJpeg(bytes) ?: return null
             if (image.width <= 0 || image.height <= 0) return null
             if (image.width > MAX_DIMENSION || image.height > MAX_DIMENSION) return null
-            if (image.width.toLong() * image.height > maximumPixels) return null
+            if (image.decodedPixels > maximumPixels) return null
             return image
         }
 
@@ -557,8 +584,13 @@ private data class SafeRasterImage(val mediaType: String, val width: Int, val he
             var frames = 0
             while (index < bytes.size) {
                 when (bytes[index].toInt() and 0xFF) {
-                    GIF_TRAILER -> return if (frames == 1) {
-                        SafeRasterImage("image/gif", canvasWidth, canvasHeight)
+                    GIF_TRAILER -> return if (frames >= 1) {
+                        SafeRasterImage(
+                            "image/gif",
+                            canvasWidth,
+                            canvasHeight,
+                            decodedPixels = canvasWidth.toLong() * canvasHeight * frames,
+                        )
                     } else {
                         null
                     }
@@ -580,7 +612,12 @@ private data class SafeRasterImage(val mediaType: String, val width: Int, val he
                             return null
                         }
                         frames += 1
-                        if (frames > 1) return null
+                        if (
+                            frames > MAXIMUM_GIF_FRAMES ||
+                            canvasWidth.toLong() * canvasHeight * frames > maximumPixels
+                        ) {
+                            return null
+                        }
                         val imagePacked = bytes[index + 9].toInt() and 0xFF
                         index += GIF_IMAGE_DESCRIPTOR_BYTES
                         if (imagePacked and GIF_COLOR_TABLE_FLAG != 0) {
@@ -654,7 +691,8 @@ private data class SafeRasterImage(val mediaType: String, val width: Int, val he
             return null
         }
 
-        private const val MAX_DIMENSION = 16_384
+private const val MAX_DIMENSION = 16_384
+private const val MAXIMUM_GIF_FRAMES = 200
         private const val MINIMUM_PNG_BYTES = 33
         private const val PNG_CHUNK_OVERHEAD = 12
         private const val PNG_IHDR_DATA_BYTES = 13L

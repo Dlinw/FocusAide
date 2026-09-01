@@ -11,6 +11,7 @@ import com.dlin.focusaide.domain.ReadingSlice
 import com.dlin.focusaide.domain.ReadingSurface
 import com.dlin.focusaide.domain.SpineItemId
 import com.dlin.focusaide.domain.TocEntry
+import com.dlin.focusaide.domain.precedes
 import com.dlin.focusaide.library.ManagedLibrary
 import com.dlin.focusaide.library.LibraryDirectoryMigrationResult
 import com.dlin.focusaide.library.ManagedLibraryDirectoryMigrator
@@ -82,6 +83,11 @@ sealed interface ReadingIntent {
         val windowId: WindowId,
         val visibleCodePoints: Int,
     ) : ReadingIntent
+    data class UpdateDynamicSlice(
+        val windowId: WindowId,
+        val endExclusive: ReadingLocator,
+        val previousPageStart: ReadingLocator?,
+    ) : ReadingIntent
 
     data object FlushProgress : ReadingIntent
     data object RefreshLibrary : ReadingIntent
@@ -128,6 +134,24 @@ data class ReadingApplicationState(
     val libraryAvailable: Boolean = true,
 )
 
+private class DynamicPaginationState {
+    val history = ArrayDeque<ReadingLocator>()
+    var reconstructedPrevious: ReadingLocator? = null
+        private set
+    var hasReconstructedPrevious: Boolean = false
+        private set
+
+    fun recordReconstruction(locator: ReadingLocator?) {
+        reconstructedPrevious = locator
+        hasReconstructedPrevious = true
+    }
+
+    fun clearReconstruction() {
+        reconstructedPrevious = null
+        hasReconstructedPrevious = false
+    }
+}
+
 class ReadingApplication private constructor(
     private var library: ManagedLibrary,
     private var dataDirectory: Path,
@@ -137,6 +161,7 @@ class ReadingApplication private constructor(
     private var progressPending = false
     private var pendingProgressWhileUnavailable: ReadingSession? = null
     private var libraryAccessPaused = false
+    private val dynamicPagination = mutableMapOf<WindowId, DynamicPaginationState>()
     private val exclusiveOperation = AtomicBoolean(false)
     @Volatile
     private var currentState: ReadingApplicationState
@@ -168,6 +193,7 @@ class ReadingApplication private constructor(
         is ReadingIntent.Dismiss -> synchronized(this) { dismiss(intent.windowId) }
         is ReadingIntent.SelectSurface -> synchronized(this) { changeSurface(intent.surface) }
         is ReadingIntent.LimitVisibleSlice -> synchronized(this) { limitVisibleSlice(intent) }
+        is ReadingIntent.UpdateDynamicSlice -> synchronized(this) { updateDynamicSlice(intent) }
         else -> synchronized(this) {
             if (!ensureLibraryAvailable()) {
                 libraryUnavailable()
@@ -240,6 +266,7 @@ class ReadingApplication private constructor(
         is ReadingIntent.ToolWindowViewportChanged -> toolWindowViewportChanged(intent)
         is ReadingIntent.DocumentationViewportChanged -> documentationViewportChanged(intent)
         is ReadingIntent.LimitVisibleSlice -> limitVisibleSlice(intent)
+        is ReadingIntent.UpdateDynamicSlice -> updateDynamicSlice(intent)
         ReadingIntent.FlushProgress -> flushProgress()
         ReadingIntent.RefreshLibrary -> refreshLibrary()
         is ReadingIntent.DeleteBook -> deleteBook(intent.bookId)
@@ -268,6 +295,7 @@ class ReadingApplication private constructor(
 
     private fun selectBook(bookId: BookId): ReadingOutcome {
         flushProgress()
+        dynamicPagination.clear()
         val document = library.document(bookId)
             ?: return ReadingOutcome.Rejected("book-not-found", "The selected book is unavailable")
         library.selectBook(bookId)
@@ -291,6 +319,9 @@ class ReadingApplication private constructor(
         val document = library.document(session.bookId)
             ?: return ReadingOutcome.Rejected("book-not-found", "The active book is unavailable")
         val requested = intent.requestedSurface ?: currentState.selectedSurface
+        if (requested == ReadingSurface.DISPERSED_COMMENTS && !intent.capabilities.editorAvailable) {
+            return ReadingOutcome.Rejected("unsupported-editor", "Dispersed Comments requires a text editor")
+        }
         val actual = when {
             requested.requiresEditor && !intent.capabilities.editorAvailable -> ReadingSurface.STATUS_BAR
             else -> requested
@@ -298,10 +329,19 @@ class ReadingApplication private constructor(
         val slice = document.sliceFrom(session.locator, actual)
             ?: return ReadingOutcome.Rejected("end-of-book", "No readable content is available")
         val presentation = WindowPresentation(intent.windowId, requested, actual, slice)
+        val retainedPresentations = if (actual == ReadingSurface.DISPERSED_COMMENTS) {
+            currentState.presentations.filterValues { it.actualSurface != ReadingSurface.DISPERSED_COMMENTS }
+        } else {
+            currentState.presentations
+        }
         currentState = currentState.copy(
             selectedSurface = requested,
-            presentations = currentState.presentations + (intent.windowId to presentation),
+            presentations = retainedPresentations + (intent.windowId to presentation),
         )
+        if (actual == ReadingSurface.DISPERSED_COMMENTS) {
+            library.saveProgress(session.bookId, slice.startInclusive)
+            progressPending = false
+        }
         return ReadingOutcome.Presented(presentation)
     }
 
@@ -312,13 +352,34 @@ class ReadingApplication private constructor(
             ?: return ReadingOutcome.Rejected(ReadingOutcome.Rejected.NO_ACTIVE_BOOK, "Select a book before reading")
         val document = library.document(session.bookId)
             ?: return ReadingOutcome.Rejected("book-not-found", "The active book is unavailable")
+        val dynamic = currentPresentation.actualSurface == ReadingSurface.DISPERSED_COMMENTS
+        val dynamicState = if (dynamic) dynamicPagination.getOrPut(intent.windowId, ::DynamicPaginationState) else null
         val newLocator = when (intent.direction) {
-            NavigationDirection.NEXT -> document.normalize(currentPresentation.slice.endExclusive)
-            NavigationDirection.PREVIOUS -> document.previousStart(
-                currentPresentation.slice.startInclusive,
-                currentPresentation.actualSurface,
-            )
+            NavigationDirection.NEXT -> document.normalize(currentPresentation.slice.endExclusive)?.also {
+                dynamicState?.history?.addLast(currentPresentation.slice.startInclusive)
+            }
+            NavigationDirection.PREVIOUS -> if (dynamicState?.history?.isNotEmpty() == true) {
+                dynamicState.history.removeLast()
+            } else if (dynamicState?.hasReconstructedPrevious == true) {
+                dynamicState.reconstructedPrevious
+            } else {
+                val measuredTarget = if (dynamic) {
+                    (currentPresentation.slice.endExclusive.normalizedCodePointOffset -
+                        currentPresentation.slice.startInclusive.normalizedCodePointOffset)
+                        .coerceAtLeast(1)
+                        .coerceAtMost(Int.MAX_VALUE.toLong())
+                        .toInt()
+                } else {
+                    currentPresentation.actualSurface.targetCodePoints
+                }
+                document.previousStart(
+                    currentPresentation.slice.startInclusive,
+                    currentPresentation.actualSurface,
+                    measuredTarget,
+                )
+            }
         } ?: return ReadingOutcome.Rejected("boundary", "There is no more content in that direction")
+        dynamicState?.clearReconstruction()
         library.saveProgress(session.bookId, newLocator)
         progressPending = false
         val updatedSession = session.copy(locator = newLocator)
@@ -344,6 +405,7 @@ class ReadingApplication private constructor(
     }
 
     private fun dismiss(windowId: WindowId): ReadingOutcome {
+        dynamicPagination[windowId]?.clearReconstruction()
         currentState = currentState.copy(presentations = currentState.presentations - windowId)
         return ReadingOutcome.StateChanged(currentState)
     }
@@ -363,6 +425,7 @@ class ReadingApplication private constructor(
             ?: intent.fragment?.let(item.anchors::get)
             ?: 0L
         val locator = ReadingLocator(intent.spineItemId, requestedOffset.coerceIn(0, itemLength))
+        dynamicPagination.clear()
         library.saveProgress(session.bookId, locator)
         progressPending = false
         val refreshed = currentState.presentations.mapValues { (_, presentation) ->
@@ -384,6 +447,7 @@ class ReadingApplication private constructor(
     }
 
     private fun hideAll(): ReadingOutcome {
+        dynamicPagination.clear()
         currentState = currentState.copy(presentations = emptyMap())
         return ReadingOutcome.StateChanged(currentState)
     }
@@ -588,6 +652,37 @@ class ReadingApplication private constructor(
             presentations = currentState.presentations + (
                 intent.windowId to presentation.copy(slice = limitedSlice)
                 ),
+        )
+        return ReadingOutcome.StateChanged(currentState)
+    }
+
+    private fun updateDynamicSlice(intent: ReadingIntent.UpdateDynamicSlice): ReadingOutcome {
+        val presentation = currentState.presentations[intent.windowId]
+            ?: return ReadingOutcome.Rejected("not-visible", "Show the reader before updating its page capacity")
+        if (presentation.actualSurface != ReadingSurface.DISPERSED_COMMENTS) {
+            return ReadingOutcome.Rejected("wrong-surface", "Only Dispersed Comments reports dynamic page capacity")
+        }
+        val session = currentState.session
+            ?: return ReadingOutcome.Rejected(ReadingOutcome.Rejected.NO_ACTIVE_BOOK, "Select a book before reading")
+        val document = library.document(session.bookId)
+            ?: return ReadingOutcome.Rejected("book-not-found", "The active book is unavailable")
+        val normalizedEnd = document.normalizeWithinChapter(intent.endExclusive)
+            ?: return ReadingOutcome.Rejected("invalid-slice", "The measured page end is outside the chapter")
+        if (normalizedEnd.precedes(presentation.slice.startInclusive)) {
+            return ReadingOutcome.Rejected("invalid-slice", "The measured page end precedes the page start")
+        }
+        val updated = presentation.copy(slice = presentation.slice.copy(endExclusive = normalizedEnd))
+        val normalizedPrevious = intent.previousPageStart?.let(document::normalizeWithinChapter)
+        if (intent.previousPageStart != null && normalizedPrevious == null) {
+            return ReadingOutcome.Rejected("invalid-slice", "The reconstructed previous page is outside the chapter")
+        }
+        if (normalizedPrevious != null && !normalizedPrevious.precedes(presentation.slice.startInclusive)) {
+            return ReadingOutcome.Rejected("invalid-slice", "The reconstructed previous page does not precede this page")
+        }
+        dynamicPagination.getOrPut(intent.windowId, ::DynamicPaginationState)
+            .recordReconstruction(normalizedPrevious)
+        currentState = currentState.copy(
+            presentations = currentState.presentations + (intent.windowId to updated),
         )
         return ReadingOutcome.StateChanged(currentState)
     }
@@ -868,10 +963,35 @@ private fun BookDocument.normalize(locator: ReadingLocator): ReadingLocator? {
     if (index < 0) return startLocator()
     val item = spine[index]
     val length = item.plainText.codePointCount(0, item.plainText.length).toLong()
-    if (locator.normalizedCodePointOffset < length) return locator
+    val normalized = normalizeWithinChapter(locator) ?: return startLocator()
+    val maximumOrdinal = maximumContentOrdinalAt(normalized)
+    if (
+        normalized.normalizedCodePointOffset < length ||
+        normalized.contentOrdinal < maximumOrdinal
+    ) {
+        return normalized
+    }
     val next = spine.getOrNull(index + 1) ?: return null
     return ReadingLocator(next.id, normalizedCodePointOffset = 0)
 }
+
+private fun BookDocument.normalizeWithinChapter(locator: ReadingLocator): ReadingLocator? {
+    val index = spineIndex(locator.spineItemId)
+    if (index < 0) return null
+    val length = spine[index].plainText.codePointCount(0, spine[index].plainText.length).toLong()
+    if (locator.normalizedCodePointOffset !in 0..length) return null
+    val maximumOrdinal = maximumContentOrdinalAt(locator)
+    if (locator.contentOrdinal > maximumOrdinal) return null
+    return locator.copy(locatorVersion = ReadingLocator.CURRENT_VERSION)
+}
+
+private fun BookDocument.maximumContentOrdinalAt(locator: ReadingLocator): Int =
+    structuredContent(locator.spineItemId)
+        .asSequence()
+        .filterIsInstance<com.dlin.focusaide.domain.PublicationContent.Image>()
+        .filter { it.startInclusive.normalizedCodePointOffset == locator.normalizedCodePointOffset }
+        .maxOfOrNull { it.endExclusive.contentOrdinal }
+        ?: 0
 
 private fun BookDocument.sliceFrom(
     rawLocator: ReadingLocator,
@@ -883,6 +1003,28 @@ private fun BookDocument.sliceFrom(
     val item = spine[index]
     val totalCodePoints = item.plainText.codePointCount(0, item.plainText.length)
     val startCodePoint = locator.normalizedCodePointOffset.coerceAtMost(totalCodePoints.toLong()).toInt()
+    if (surface.supportsStructuredContent) {
+        val content = structuredContent(item.id)
+        val startChar = item.plainText.offsetByCodePoints(0, startCodePoint)
+        val chapterEnd = content.lastOrNull()?.endExclusive
+            ?: ReadingLocator(item.id, totalCodePoints.toLong())
+        val totalBookCodePoints = spine.sumOf { it.plainText.codePointCount(0, it.plainText.length).toLong() }
+        val preceding = spine.take(index).sumOf { it.plainText.codePointCount(0, it.plainText.length).toLong() }
+        val progress = if (totalBookCodePoints == 0L) {
+            0.0
+        } else {
+            (preceding + startCodePoint).toDouble() / totalBookCodePoints
+        }
+        return ReadingSlice(
+            startInclusive = locator,
+            endExclusive = chapterEnd,
+            plainText = item.plainText.substring(startChar),
+            richHtml = null,
+            spineTitle = item.title,
+            wholeBookProgress = progress.coerceIn(0.0, 1.0),
+            structuredContent = content,
+        )
+    }
     if (surface.supportsRichContent) {
         val totalBookCodePoints = spine.sumOf { it.plainText.codePointCount(0, it.plainText.length).toLong() }
         val preceding = spine.take(index).sumOf { it.plainText.codePointCount(0, it.plainText.length).toLong() }
@@ -919,6 +1061,7 @@ private fun BookDocument.sliceFrom(
 private fun BookDocument.previousStart(
     locator: ReadingLocator,
     surface: ReadingSurface,
+    targetCodePoints: Int = surface.targetCodePoints,
 ): ReadingLocator? {
     val index = spineIndex(locator.spineItemId)
     if (index < 0) return startLocator()
@@ -928,12 +1071,29 @@ private fun BookDocument.previousStart(
         val previousLength = previous.plainText.codePointCount(0, previous.plainText.length).toLong()
         return ReadingLocator(previous.id, (previousLength - 1).coerceAtLeast(0))
     }
+    if (surface.supportsStructuredContent) {
+        if (locator.normalizedCodePointOffset == 0L && locator.contentOrdinal == 0) {
+            val previous = spine.getOrNull(index - 1) ?: return null
+            val previousLength = previous.plainText.codePointCount(0, previous.plainText.length)
+            return ReadingLocator(
+                previous.id,
+                previous.plainText.previousSliceStart(targetCodePoints, previousLength).toLong(),
+            )
+        }
+        return ReadingLocator(
+            locator.spineItemId,
+            spine[index].plainText.previousSliceStart(
+                targetCodePoints,
+                locator.normalizedCodePointOffset.toInt(),
+            ).toLong(),
+        )
+    }
     if (locator.normalizedCodePointOffset == 0L) {
         val previous = spine.getOrNull(index - 1) ?: return null
-        return ReadingLocator(previous.id, previous.plainText.previousSliceStart(surface.targetCodePoints).toLong())
+        return ReadingLocator(previous.id, previous.plainText.previousSliceStart(targetCodePoints).toLong())
     }
     return ReadingLocator(locator.spineItemId, spine[index].plainText.previousSliceStart(
-        surface.targetCodePoints,
+        targetCodePoints,
         locator.normalizedCodePointOffset.toInt(),
     ).toLong())
 }

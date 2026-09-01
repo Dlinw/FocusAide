@@ -451,7 +451,7 @@ class SqliteManagedLibraryTest {
             assertEquals(1, migrated.books().size)
         }
 
-        assertEquals(3, queryInt(database, "PRAGMA user_version"))
+        assertEquals(4, queryInt(database, "PRAGMA user_version"))
         assertEquals("wal", queryString(database, "PRAGMA journal_mode"))
         assertEquals(1, queryInt(database, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'import_records'"))
 

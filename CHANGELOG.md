@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Add the Dispersed Comments reading surface with density and stable distribution settings, dynamic editor-aware pagination, and read-only language-specific block inlays.
+- Preserve safe EPUB images in reading order and expose transient zoomable image previews from Dispersed Comments.
+
 ### Fixed
 
 - Restore JCEF class loading on IntelliJ IDEA 2026.2 by declaring its optional bundled plugin dependency and updating the build target to Java 25.

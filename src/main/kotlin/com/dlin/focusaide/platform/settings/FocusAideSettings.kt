@@ -8,6 +8,11 @@ import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
 import java.nio.file.Path
 
+enum class DispersedCommentDistribution {
+    EVEN,
+    STABLE_RANDOM,
+}
+
 @Service(Service.Level.APP)
 @State(
     name = "FocusAideSettings",
@@ -20,6 +25,8 @@ class FocusAideSettings : SerializablePersistentStateComponent<FocusAideSettings
         val autoHideOnDeactivation: Boolean = true,
         val toolWindowFontSize: Int = 0,
         val toolWindowLineSpacingPercent: Int = 150,
+        val dispersedCommentDensityPercent: Int = 70,
+        val dispersedCommentDistribution: String = DispersedCommentDistribution.EVEN.name,
     )
 
     var dataDirectory: String
@@ -53,6 +60,20 @@ class FocusAideSettings : SerializablePersistentStateComponent<FocusAideSettings
         set(value) {
             require(value in 100..250)
             updateState { it.copy(toolWindowLineSpacingPercent = value) }
+        }
+
+    var dispersedCommentDensityPercent: Int
+        get() = state.dispersedCommentDensityPercent
+        set(value) {
+            require(value in 10..100 && value % 5 == 0)
+            updateState { it.copy(dispersedCommentDensityPercent = value) }
+        }
+
+    var dispersedCommentDistribution: DispersedCommentDistribution
+        get() = runCatching { DispersedCommentDistribution.valueOf(state.dispersedCommentDistribution) }
+            .getOrDefault(DispersedCommentDistribution.EVEN)
+        set(value) {
+            updateState { it.copy(dispersedCommentDistribution = value.name) }
         }
 
     fun resolveDataDirectory(userHome: Path = Path.of(System.getProperty("user.home"))): Path =

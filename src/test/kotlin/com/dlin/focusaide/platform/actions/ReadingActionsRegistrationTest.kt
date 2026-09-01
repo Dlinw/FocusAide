@@ -60,6 +60,7 @@ class ReadingActionsRegistrationTest : BasePlatformTestCase() {
                 ReadingSurface.DOCUMENTATION_POPUP,
                 ReadingSurface.COMPLETION_POPUP,
                 ReadingSurface.COMMENT_INLAY,
+                ReadingSurface.DISPERSED_COMMENTS,
                 ReadingSurface.STATUS_BAR,
                 ReadingSurface.TOOL_WINDOW,
             ).forEach { expected ->

@@ -453,10 +453,10 @@ class EpubPublicationImporterTest {
     }
 
     @Test
-    fun rejectsInvalidPngHeadersAndAnimatedRasterImages() {
+    fun rejectsInvalidAndApngImagesWhileRetainingSafeGifAnimation() {
         val source = temporaryFolder.newFile("unsafe-raster-images.epub").toPath()
         val imageMarkup = """
-            <p>Only the static GIF is rendered.</p>
+            <p>Static and safely bounded animated GIFs are rendered.</p>
             <img src="static.gif"/>
             <img src="animated.gif"/>
             <img src="animated.png"/>
@@ -480,7 +480,7 @@ class EpubPublicationImporterTest {
 
         val html = renderFirstChapter(source, "unsafe-raster-library")
 
-        assertEquals(1, "data:image/gif;base64,".toRegex().findAll(html).count())
+        assertEquals(2, "data:image/gif;base64,".toRegex().findAll(html).count())
         assertFalse(html.contains("data:image/png;base64,"))
     }
 
